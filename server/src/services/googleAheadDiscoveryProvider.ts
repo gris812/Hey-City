@@ -130,16 +130,24 @@ export const googleAheadDiscoveryProvider: DiscoveryDataProvider = {
     const cached = await cacheGet<ProviderDiscoveryCandidate[]>(cacheKey);
     if (cached) return cached;
 
+    const areaKey = (point: { latitude: number; longitude: number }) =>
+      encodeGeohash(point.latitude, point.longitude, aheadDiscovery.areaCachePrecision);
+    const area = (point: { latitude: number; longitude: number }) =>
+      cachedOperation(`area-current:${areaKey(point)}`, 'reverse_geocoding',
+        aheadDiscovery.areaCacheTtlSeconds, () => searchGeocodedSettlements(point));
+    const lookAhead = discoverySearchProfile(input.movement).id === 'highway' &&
+      input.movement.headingDegrees !== null && areaKey(input.projectedPoint) !== areaKey(input.movement);
     const operations = await Promise.allSettled([
-      cachedOperation(`area-current:${encodeGeohash(input.movement.latitude, input.movement.longitude, aheadDiscovery.areaCachePrecision)}`,
-        'reverse_geocoding', aheadDiscovery.areaCacheTtlSeconds, () => searchGeocodedSettlements(input)),
+      area(input.movement),
+      ...(lookAhead ? [area(input.projectedPoint).then(candidates => candidates.filter(c => c.targetType === 'city').map(c => ({ ...c, projectedSettlement: true as const })))] : []),
       cachedOperation(`places:${cacheKey}`, 'places_nearby_new', aheadDiscovery.providerCacheTtlSeconds,
         () => searchPlacesNew(input)),
     ]);
 
-    if (operations.every(result => result.status === 'rejected')) throw (operations[1] as PromiseRejectedResult).reason;
+    if (operations.every(result => result.status === 'rejected')) throw (operations.at(-1) as PromiseRejectedResult).reason;
     const byId = new Map<string, ProviderDiscoveryCandidate>();
     for (const candidate of operations.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
+      if (candidate.projectedSettlement && byId.has(candidate.providerId)) continue;
       byId.set(candidate.providerId, candidate);
     }
     const results = [...byId.values()].slice(0, input.limit);
@@ -154,13 +162,13 @@ export const googleAheadDiscoveryProvider: DiscoveryDataProvider = {
 };
 
 async function searchGeocodedSettlements(
-  input: SearchAheadInput
+  point: { latitude: number; longitude: number }
 ): Promise<ProviderDiscoveryCandidate[]> {
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('key', googleMaps.apiKey);
   url.searchParams.set(
     'latlng',
-    `${input.movement.latitude},${input.movement.longitude}`
+    `${point.latitude},${point.longitude}`
   );
   url.searchParams.set('result_type', 'locality|administrative_area_level_2|administrative_area_level_1');
 

@@ -22,11 +22,10 @@ export type SelectionDependencies = {
 /** Local request supersession only. The session's server JourneyState owns narrative decisions. */
 export class ExplicitStorySelection {
   private sequence = 0;
-  private current?: { key: string; abort: AbortController; state: 'pending' | 'delivered' | 'error'; requestId?: string; result?: SelectedStoryResult };
+  private current?: { key: string; abort: AbortController; state: 'pending' | 'delivered' | 'error'; released?: boolean; requestId?: string; result?: SelectedStoryResult };
   get isPreparing(): boolean { return this.current?.state === 'pending'; }
   get holdsAutomaticNarration(): boolean {
-    // A terminal failure still belongs to the explicitly chosen POI until dismissed or replaced.
-    return this.current !== undefined;
+    return this.current !== undefined && !this.current.released;
   }
 
   async select(choice: StoryChoice, deps: SelectionDependencies): Promise<void> {
@@ -65,6 +64,9 @@ export class ExplicitStorySelection {
   /** Allow a deliberate retry after a native loading failure, without accepting stale media. */
   markEnded(): void { if (this.current?.state === 'delivered') this.cancel(); }
   retryAfterAudioFailure(): void { if (this.current) this.current.state = 'error'; }
+  releaseFailedOwnership(): void {
+    if (this.current?.state === 'error') this.current.released = true;
+  }
   cancel(): void {
     this.current?.abort.abort();
     this.current = undefined;

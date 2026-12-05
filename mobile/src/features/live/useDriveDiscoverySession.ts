@@ -327,6 +327,13 @@ export function useDriveDiscoverySession(input: {
     if (activeSessionIdRef.current && sessionOwnerRef.current !== ownerKey) void stopSession();
   }, [ownerKey, stopSession]);
 
+  const suppressAutomaticTarget = useCallback((poiId: string) => {
+    const dismissed = dismissedTargets.current;
+    if (dismissed.has(poiId)) return;
+    dismissed.add(poiId);
+    setDismissedPoiIds([...dismissed]);
+  }, []);
+
   const loadStoryPlayback = useCallback(async (story: StoryPlaybackIdentity, audioUrl?: string, tellStartedAt?: number) => {
     if (activeSessionIdRef.current !== story.sessionId || activeMomentIdRef.current === story.momentId) return;
     activeMomentIdRef.current = story.momentId;
@@ -386,6 +393,7 @@ export function useDriveDiscoverySession(input: {
       onEnded: (ended) => {
         if (activeSessionIdRef.current !== ended.sessionId || activeMomentIdRef.current !== ended.momentId) return;
         activeMomentIdRef.current = null;
+        suppressAutomaticTarget(ended.poiId);
         explicitSelectionRef.current.markEnded();
         setExplicitTarget(current => current?.id === ended.poiId ? undefined : current);
         pendingFinish.current = { sessionId: ended.sessionId, momentId: ended.momentId, reason: 'ended' };
@@ -394,16 +402,9 @@ export function useDriveDiscoverySession(input: {
       },
       onError: fail,
     });
-  }, [flushFinish, guestId, guideLanguage, notifyStoryFailure, reportPlaybackError]);
+  }, [flushFinish, guestId, guideLanguage, notifyStoryFailure, reportPlaybackError, suppressAutomaticTarget]);
 
-  const suppressAutomaticTarget = useCallback((poiId: string) => {
-    const dismissed = dismissedTargets.current;
-    if (dismissed.has(poiId)) return;
-    dismissed.add(poiId);
-    setDismissedPoiIds([...dismissed]);
-  }, []);
-
-  const tellPlaceNow = useCallback(async (place: { id: string; title: string; coordinate: { latitude: number; longitude: number } }, level: 'short' | 'long' = 'short') => {
+  const tellPlaceNow = useCallback(async (place: { id: string; title: string; coordinate: { latitude: number; longitude: number } }, level: 'short' | 'long' = 'short', releaseOnFailure = false) => {
     const id = activeSessionIdRef.current;
     if (!id || storyAvailabilityCache.current.state(place.id, level) === 'unavailable') return;
     const choice = { sessionId: id, poiId: place.id, name: place.title,
@@ -465,6 +466,10 @@ export function useDriveDiscoverySession(input: {
           Boolean(error.evidenceTtlMs && error.storyEvidenceRevision);
         const failure = selectionFailurePresentation(stage, definitiveEvidence ? 422 : undefined);
         setLocalPlaybackState(failure.playbackState);
+        if (releaseOnFailure) {
+          explicitSelectionRef.current.releaseFailedOwnership();
+          setExplicitTarget(current => current?.id === choice.poiId ? undefined : current);
+        }
         if (!definitiveEvidence) {
           storyAvailabilityCache.current.record(choice.poiId, choice.level, 'temporary_failure', 120_000);
           refreshStoryAvailability(count => count + 1);
@@ -567,10 +572,11 @@ export function useDriveDiscoverySession(input: {
               activeMomentIdRef.current || dismissed.has(result.poi.place_id) || availability.unavailableIds().includes(result.poi.place_id))) {
           if (activeMomentIdRef.current !== result.momentId)
             void finishDriveStory(sessionId, 'skipped', guestId, result.momentId).catch(() => console.warn('dismissed_story_release_failed'));
-          setLastResult({ ...result, nextAction: 'NONE' });
+          if (revision === requestRevisionRef.current) setLastResult({ ...result, nextAction: 'NONE' });
           return;
         }
         // Discovery can advance while the current audio identity remains intact.
+        if (revision !== requestRevisionRef.current) return;
         setLastResult(result);
         if (!muted && !activeMomentIdRef.current && !explicitSelectionRef.current.holdsAutomaticNarration && revision === requestRevisionRef.current && result.nextAction === 'PLAY' && result.poi && result.momentId) {
           void loadStoryPlayback({ sessionId, momentId: result.momentId, poiId: result.poi.place_id,
@@ -619,6 +625,8 @@ export function useDriveDiscoverySession(input: {
     const id = activeSessionIdRef.current;
     const momentId = activeMomentIdRef.current;
     if (reason === 'paused') { await conversationPlaybackRef.current.pause(); return; }
+    const poiId = playback?.poiId ?? explicitTarget?.id;
+    if (poiId) suppressAutomaticTarget(poiId);
     explicitSelectionRef.current.cancel();
     setExplicitTarget(undefined);
     dismissStoryNotice();
@@ -997,6 +1005,7 @@ export function useDriveDiscoverySession(input: {
     dismissDiscoveryNotice,
     dismissedPoiIds,
     stopTracking,
+    suppressAutomaticTarget,
     dismissStoryNotice,
     dismissExplicitTarget,
     explicitTarget,

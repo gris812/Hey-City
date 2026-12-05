@@ -354,12 +354,6 @@ export function ExploreHomeView({
 
       {vehicleMode && onPauseDriveStory && onResumeDriveStory && onStopDriveStory ? (
         <View pointerEvents="box-none" style={styles.driveDock}>
-          {onToggleVoice && (
-            <TouchableOpacity accessibilityRole="button" onPress={onToggleVoice}
-              style={[styles.voiceButton, styles.driveVoiceButton, voiceState !== 'closed' && styles.voiceButtonActive]}>
-              <Text style={[styles.driveVoiceLabel, voiceState !== 'closed' && styles.activeDriveVoiceLabel]}>{voiceLabel}</Text>
-            </TouchableOpacity>
-          )}
           <DriveView
             candidate={driveCandidate}
             availability={driveCandidatePlace ? storyAvailabilityFor?.(driveCandidatePlace.id) ?? 'unknown' : 'unknown'}
@@ -694,9 +688,6 @@ const styles = StyleSheet.create({
   driveDock: {
     position: 'absolute', left: spacing.sm, right: spacing.sm, bottom: spacing.sm, zIndex: 28, gap: spacing.sm,
   },
-  driveVoiceButton: { position: 'relative', right: 0, bottom: 0, alignSelf: 'flex-end', minHeight: 56 },
-  driveVoiceLabel: { fontSize: 16, color: colors.foreground, fontWeight: '700' },
-  activeDriveVoiceLabel: { color: colors.surface },
   voiceButton: {
     position: 'absolute',
     right: spacing.md,

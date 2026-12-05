@@ -10,6 +10,7 @@ import {
 } from '../src/services/discoveryKnowledge';
 import { storyAvailability } from '../src/services/evidence';
 import { knowledgePolicy } from '../src/policies/knowledgePolicy';
+import { reviewedRelationshipEvidence } from '../src/services/reviewedKnowledgeRelationships';
 import { officialSourceUrl } from '../src/services/knowledgeSources';
 const candidate = (id: string, name = 'Doral'): DiscoveryCandidate => ({
   providerId: id,
@@ -46,6 +47,36 @@ async function run() {
     assert.equal(reviewed.evidence.subjectId, place.providerId);
     assert(reviewed.evidence.items.every(item => item.sourceUrl?.startsWith('https://')));
   }
+  const infinity = { ...candidate('ChIJ59Xo7BAwnIgRjVbFvSYkmz8', 'INFINITY Science Center'), targetType: 'museum' as const };
+  const nasa = 'NASA’s Stennis Space Center';
+  const relationship = {
+    provider: infinity.provider, providerId: infinity.providerId,
+    subject: infinity.name, institution: nasa,
+    relationship: {
+      url: 'https://www.nasa.gov/stennis/visit-stennis/',
+      claims: [`INFINITY Science Center is the official visitor center for ${nasa}.`],
+    },
+    institutionContext: {
+      url: 'https://www.nasa.gov/stennis/about-stennis/stennis-space-center-history/',
+      claims: [
+        `${nasa} tested rocket stages used in the Apollo program.`,
+        `${nasa} tested main engines for the Space Shuttle program.`,
+      ],
+    },
+  };
+  const previousHosts = knowledgePolicy.officialHosts;
+  try {
+    knowledgePolicy.officialHosts = ['www.nasa.gov'];
+    const config = JSON.stringify([relationship]);
+    const linked = reviewedRelationshipEvidence(infinity, config);
+    assert(linked && storyAvailability(linked).short && storyAvailability(linked).long);
+    assert.equal(linked.subjectId, infinity.providerId);
+    assert.equal(linked.items[1].sourceUrl, relationship.institutionContext.url);
+    assert.equal(reviewedRelationshipEvidence({ ...infinity, providerId: 'nearby-test-stand' }, config), undefined);
+    assert.equal(reviewedRelationshipEvidence({ ...infinity, name: 'Other science center' }, config), undefined);
+    const unrelated = { ...relationship, relationship: { ...relationship.relationship, claims: ['Two facilities share a highway.'] } };
+    assert.equal(reviewedRelationshipEvidence(infinity, JSON.stringify([unrelated])), undefined);
+  } finally { knowledgePolicy.officialHosts = previousHosts; }
   const original = global.fetch;
   let calls: URL[] = [];
   global.fetch = (async (value) => {

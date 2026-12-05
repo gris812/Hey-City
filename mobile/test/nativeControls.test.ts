@@ -68,6 +68,8 @@ async function selections() {
   assert.equal(new Set(retryKeys).size, 2, 'a manual retry after a terminal response creates a new attempt');
   const interruptedDeps = { ...failureDeps, newRequestForError: () => false };
   await controller.select(choice('connection-lost'), interruptedDeps);
+  controller.releaseFailedOwnership();
+  assert.equal(controller.holdsAutomaticNarration, false, 'a terminal vehicle selection releases the dock and automatic narration');
   await controller.select(choice('connection-lost'), interruptedDeps);
   assert.equal(retryKeys[2], retryKeys[3], 'an ambiguous transport outcome keeps the request id');
   controller.cancel();

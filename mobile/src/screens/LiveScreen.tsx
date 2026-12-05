@@ -181,7 +181,7 @@ export function LiveScreen() {
     driveDiscoveryOn,
     sessionId,
     sessionError,
-    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, stopTracking,
+    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, stopTracking, suppressAutomaticTarget,
     dismissStoryNotice,
     dismissExplicitTarget,
     explicitTarget,
@@ -258,7 +258,7 @@ export function LiveScreen() {
   const selectStoryForPlace = (place: ExploreNearbyPlace, level: 'short' | 'long' = 'short') => {
     setSelectedExplorePlace(null);
     setMapTarget(undefined);
-    void tellPlaceNow(place, level);
+    void tellPlaceNow(place, level, shouldUseDrivePresentation(movementMode, Boolean(sessionId)));
   };
   const retryExploration = () => {
     const target = presentation.playback?.target;
@@ -371,9 +371,14 @@ export function LiveScreen() {
       ...ownedTarget, targetType: selectedMetadata?.targetType, distanceMeters: selectedMetadata?.distanceMeters ?? Number.NaN,
     } : undefined),
     pinned: forDrive(pinnedTarget),
-    ahead: aheadTarget && exploreActiveTarget?.id === aheadTarget.providerId ? exploreActiveTarget : undefined,
-    nearby: exploreNearbyPlaces.find(place => !dismissedPoiIds.includes(place.id) &&
-      !isStoryAutoSuppressed(storyAvailabilityFor(place.id))),
+    ahead: lastResult?.aheadDiscovery?.topCandidates
+      .filter(candidate => candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) &&
+        !isStoryAutoSuppressed(storyAvailabilityFor(candidate.providerId)))
+      .filter(candidate => candidate.providerId === lastResult?.suggestedPoiId &&
+        (storyAvailabilityFor(candidate.providerId) === 'ready' ||
+          (lastResult?.storyEvidenceHint?.poiId === candidate.providerId && lastResult.storyEvidenceHint.status === 'ready')))
+      .map(candidate => forDrive({ id: candidate.providerId, title: candidate.name, targetType: candidate.targetType,
+        coordinate: { latitude: candidate.latitude, longitude: candidate.longitude }, distanceMeters: candidate.distanceMeters }))[0],
   }) : undefined;
   const vehicleStory = driveView ? driveStory(presentation) : undefined;
   const surfacedPoiId = focused && mode === 'city_explorer' && !driveDetailsOpen && !vehicleStory &&
@@ -809,7 +814,7 @@ export function LiveScreen() {
           voiceLabel={preferences.appLanguage === 'ru'
             ? (realtimeVoiceState === 'closed' ? 'Говорить' : 'Закончить')
             : (realtimeVoiceState === 'closed' ? 'Talk' : 'End voice')}
-          onToggleVoice={backendWalkingStoryVisible ? () => {
+          onToggleVoice={!driveView && backendWalkingStoryVisible ? () => {
             if (realtimeVoiceState === 'closed' || realtimeVoiceState === 'error' || realtimeVoiceState === 'permission_error') {
               void activateRealtimeVoice();
             } else {
@@ -1405,7 +1410,12 @@ export function LiveScreen() {
           presentation.activeTarget?.id === selectedExplorePlace.id &&
           presentation.playback?.transcript
         )}
-        onClose={() => { setSelectedExplorePlace(null); setMapTarget(undefined); dismissExplicitTarget(); }}
+        onClose={() => {
+          if (driveView && selectedExplorePlace) suppressAutomaticTarget(selectedExplorePlace.id);
+          setSelectedExplorePlace(null);
+          setMapTarget(undefined);
+          dismissExplicitTarget();
+        }}
         onPin={() => {
           if (!selectedExplorePlace) return;
           setPinnedTarget(selectedExplorePlace);

@@ -124,10 +124,10 @@ export async function pingSessionHandler(req: AuthRequest, res: Response): Promi
   );
 
   const decision = result.aheadDiscovery?.decision;
-  const storyEvidenceHint = decision?.type === 'target_selected'
-    ? await cachedStoryEvidenceHint(decision.target).catch(() => undefined) : undefined;
-  const preparedAudio = decision?.type === 'target_selected'
-    ? await preparedAudioHint(session, decision.target.providerId) : undefined;
+  const suggested = result.aheadDiscovery?.topCandidates.find(place => place.providerId === result.suggestedPoiId);
+  const hintTarget = suggested ?? (decision?.type === 'target_selected' ? decision.target : undefined);
+  const storyEvidenceHint = hintTarget ? await cachedStoryEvidenceHint(hintTarget).catch(() => undefined) : undefined;
+  const preparedAudio = hintTarget ? await preparedAudioHint(session, hintTarget.providerId) : undefined;
   res.json({ ...result, storyEvidenceRevision, storyEvidenceHint, preparedAudio, storyExperiencePilot: storyPreparationEnabledFor(session.userId) || undefined });
 }
 

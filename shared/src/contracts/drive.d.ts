@@ -67,6 +67,8 @@ export interface DiscoveryCandidate extends CandidateGeometry {
   userRatingCount?: number;
   providerTypes: string[];
   importanceScore?: number;
+  /** Anticipated locality; does not establish that the user entered it. */
+  projectedSettlement?: true;
 }
 
 export type AheadDiscoveryDecision =
@@ -196,6 +198,8 @@ export interface DrivePingResult {
   preparedAudio?: { poiId: string; ttlMs: number };
   storyEvidenceRevision?: string;
   storyEvidenceHint?: StoryEvidenceHint;
+  /** Server-approved narrative offer, independent of geographic map ranking. */
+  suggestedPoiId?: string;
   storyDiscoveries?: StoryDiscovery[];
   nextAction: 'PLAY' | 'NONE';
   /** Opaque playback identity required by the finish endpoint. */

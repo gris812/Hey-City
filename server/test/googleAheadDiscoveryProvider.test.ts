@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { googleMaps } from '../src/config';
 import { googleAheadDiscoveryProvider } from '../src/services/googleAheadDiscoveryProvider';
+import { projectedSearchPoint } from '../src/services/aheadDiscoveryGeometry';
 import type { MovementContext } from '@heycity/shared';
 
 const originalFetch = global.fetch;
@@ -43,8 +44,8 @@ async function run() {
           status: 'OK',
           results: [
             {
-              place_id: 'settlement-1',
-              formatted_address: 'Springfield, Illinois',
+              place_id: new URL(url).searchParams.get('latlng')?.startsWith('39.9,') ? 'projected-city' : 'settlement-1',
+              formatted_address: new URL(url).searchParams.get('latlng')?.startsWith('39.9,') ? 'City in the next cell' : 'Springfield, Illinois',
               types: ['locality'],
               geometry: { location: { lat: 39.8, lng: -89.6 } },
             },
@@ -85,7 +86,8 @@ async function run() {
   assert(candidates.some((candidate) => candidate.providerId === 'place-1'), 'Places New result normalizes');
   assert(!candidates.some((candidate) => candidate.providerId === 'bad-1'), 'malformed result is skipped safely');
   assert.equal(seenMasks[0], googleMaps.placesNewFieldMask, 'Places New minimal field mask is sent');
-  assert.equal(fetchCalls, 2, 'first discovery performs one geocode and one Nearby Search request');
+  assert(candidates.some(candidate => candidate.providerId === 'projected-city'), 'highway discovery sees the next locality');
+  assert.equal(fetchCalls, 3, 'one current cell, one projected cell and one Nearby Search');
 
   const cachedCandidates = await googleAheadDiscoveryProvider.searchAhead({
     movement,
@@ -93,8 +95,31 @@ async function run() {
     radiusMeters: 12000,
     limit: 10,
   });
-  assert.equal(fetchCalls, 2, 'same geo cell is served from shared provider cache');
+  assert.equal(fetchCalls, 3, 'same geo cell is served from shared provider cache');
   assert.deepEqual(cachedCandidates, candidates, 'cached discovery preserves provider result');
+
+  const i20: MovementContext = { ...movement, latitude: 33.717, longitude: -84.283, headingDegrees: 282, speedMps: 28 };
+  const nextOnI20 = projectedSearchPoint(i20);
+  assert(nextOnI20.longitude < i20.longitude, 'westbound projection must move toward Atlanta');
+  const i20Geocodes: string[] = [];
+  global.fetch = (async (value: string) => {
+    const url = new URL(value);
+    const point = url.searchParams.get('latlng');
+    if (!point) return Response.json({ places: [] });
+    i20Geocodes.push(point);
+    const projected = point === `${nextOnI20.latitude},${nextOnI20.longitude}`;
+    return Response.json({ status: 'OK', results: [{
+      place_id: projected ? 'atlanta-projected-fixture' : 'i20-local-settlement-fixture',
+      formatted_address: projected ? 'Atlanta, GA, USA' : 'Stonecrest, GA, USA',
+      types: ['locality'], geometry: { location: { lat: 33.749, lng: projected ? -84.388 : -84.18 } },
+    }] });
+  }) as typeof fetch;
+  const i20Request = { movement: i20, projectedPoint: nextOnI20, radiusMeters: 14000, limit: 12 };
+  const approaching = await googleAheadDiscoveryProvider.searchAhead(i20Request);
+  assert.equal(approaching.find(candidate => candidate.providerId === 'atlanta-projected-fixture')?.projectedSettlement, true);
+  assert(approaching.some(candidate => candidate.providerId === 'i20-local-settlement-fixture'));
+  await googleAheadDiscoveryProvider.searchAhead(i20Request);
+  assert.equal(i20Geocodes.length, 2, 'repeat pings do not re-geocode either cell');
 
   let areaCalls = 0;
   let placeCalls = 0;

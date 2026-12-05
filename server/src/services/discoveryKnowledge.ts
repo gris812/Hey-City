@@ -5,6 +5,7 @@ import { aheadDiscovery, narrativeV2 } from '../config';
 import { cacheGet, cacheSet } from './cache';
 import { distanceMeters } from './geo';
 import { reviewedPlaceEvidence } from './reviewedPlaceEvidence';
+import { reviewedRelationshipConfig, reviewedRelationshipEvidence } from './reviewedKnowledgeRelationships';
 import { recordUsage } from './usage';
 import {
   EvidenceBundle,
@@ -81,7 +82,7 @@ export async function discoveryEvidence(
 }
 
 export const storyEvidenceRevision = createHash('sha256').update(JSON.stringify([
-  knowledgePolicy.version, process.env.GIT_SHA ?? 'local', knowledgePolicy.officialHosts, knowledgePolicy.researchEnabled,
+  knowledgePolicy.version, process.env.GIT_SHA ?? 'local', knowledgePolicy.officialHosts, knowledgePolicy.researchEnabled, reviewedRelationshipConfig,
   narrativeV2.evidenceVersion, narrativeV2.shortMinClaims, narrativeV2.longMinClaims, narrativeV2.minConfidence,
   narrativeV2.minClaimChars, aheadDiscovery.knowledgeMinChars,
 ])).digest('hex');
@@ -105,7 +106,7 @@ export function unavailableEvidenceTtl(result: KnowledgeResult): number {
 
 /** Observe existing retrieval only; this never calls an evidence provider. */
 export async function cachedDiscoveryKnowledge(candidate: DiscoveryCandidate): Promise<KnowledgeResult | null> {
-  const reviewed = reviewedPlaceEvidence(candidate);
+  const reviewed = reviewedRelationshipEvidence(candidate) ?? reviewedPlaceEvidence(candidate);
   if (reviewed) return { evidence: reviewed, definitive: true, checkedAt: Date.now(), attempts: [] };
   return cacheGet<KnowledgeResult>(knowledgeKey(candidate));
 }
@@ -141,7 +142,7 @@ export async function warmDiscoveryKnowledge(candidate: DiscoveryCandidate) {
 }
 
 export async function retrieveDiscoveryKnowledge(candidate: DiscoveryCandidate, allowWarmShort = false): Promise<KnowledgeResult> {
-  const reviewed = reviewedPlaceEvidence(candidate);
+  const reviewed = reviewedRelationshipEvidence(candidate) ?? reviewedPlaceEvidence(candidate);
   if (reviewed) return { evidence: reviewed, definitive: true, checkedAt: Date.now(), attempts: [{ level: 'L1', status: 'matched', latencyMs: 0 }] };
   const key = knowledgeKey(candidate);
   const cached = await cacheGet<KnowledgeResult>(key);
