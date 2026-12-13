@@ -25,7 +25,9 @@ export async function startDriveSession(params: {
   language?: string;
   autoplay?: boolean;
   guestId?: string;
-}): Promise<{ sessionId: string }> {
+  resumeSessionId?: string;
+  pendingFinish?: { momentId: string; reason: 'ended' | 'skipped' };
+}): Promise<{ sessionId: string; mode?: 'walking' | 'vehicle'; resumed?: boolean }> {
   const { guideId, guestId, ...body } = params;
   return apiFetch('/drive/session/start', {
     method: 'POST',
@@ -117,6 +119,10 @@ export async function reportNarrativePlayback(sessionId:string,momentId:string,s
   await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/narrative-events`,{method:'POST',headers:guestHeaders(guestId),body:{momentId,status,clientSha,latencyMs,failure,tellLatencyMs}});
 }
 
+
+export async function reportNarrativeSurfaced(sessionId: string, poiId: string, clientSha: string): Promise<void> {
+  await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/narrative-events`, { method: 'POST', body: { poiId, status: 'surfaced', clientSha } });
+}
 
 export async function updateDriveGuide(sessionId: string, guideId: string, language: string, guestId?: string): Promise<void> {
   await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/guide`, {

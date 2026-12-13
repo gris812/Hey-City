@@ -13,8 +13,9 @@ import type {
 import { resolveStoryDiscoveries } from './storyDiscoveries';
 import { randomUUID } from 'node:crypto';
 import { storyPreparation, discoveryConfig, driveDiscovery, poi, aheadDiscovery as discoverySettings, journeyMemory } from '../config';
-import { discoveryEvidence } from './discoveryKnowledge';
-import { EvidenceBundle, InsufficientEvidenceError, normalizeEvidence, publicAttribution, specificCallbackTopics, storyAvailability } from './evidence';
+import { cachedDiscoveryKnowledge, discoveryEvidence } from './discoveryKnowledge';
+import { selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
+import { EvidenceBundle, verifiedItems, InsufficientEvidenceError, normalizeEvidence, publicAttribution, specificCallbackTopics, storyAvailability } from './evidence';
 import type { StoryContinuationState } from './storyBrief';
 import type { DiscoveryCandidate as StoryCandidate } from './driveDecision';
 import { NearbyPlace } from './googlePlaces';
@@ -28,7 +29,7 @@ import { evaluateDiscoveryDecision, getPingSkipReason } from './driveDecision';
 import { findLocalPoiCandidates, localCandidateToNearbyPlace } from './localPoi';
 import { prepareNarrative } from './narrativePlan';
 import { generateNarrationFromPlan } from './narration';
-import { invalidateStoryPreparation, offerStoryPreparation } from './storyPreparation';
+import { invalidateStoryPreparation, offerStoryPreparation, storyPreparationEnabledFor } from './storyPreparation';
 import { requestContext } from './requestContext';
 import {
   clearAheadDiscoverySession,
@@ -165,6 +166,23 @@ export function getSession(sessionId: string): DriveSession | null {
   return sessions.get(sessionId) ?? null;
 }
 
+/** Reattach a cold client without restoring detached microphone or playback ownership. */
+export async function resumeDriveJourney(sessionId: string, userId: string, finished?: { momentId: string; reason: 'ended' | 'skipped' }) {
+  const session = getSession(sessionId);
+  if (!session || session.userId !== userId) return null;
+  session.storyRequest?.abort();
+  invalidateStoryPreparation(session);
+  if (session.realtimeVoiceSession) {
+    await session.realtimeVoiceSession.close('drive_session_ended').catch(() => console.warn('drive_resume_voice_close_failed'));
+  }
+  session.conversationRuntime.clear();
+  const moment = session.journeyState.getActiveMoment();
+  if (moment) {
+    await finishActiveStory(session.id, finished?.momentId === moment.momentId ? finished.reason : 'skipped', moment.momentId);
+  }
+  return getSession(sessionId) === session ? session : null;
+}
+
 export function stopSession(sessionId: string): boolean {
   const session = sessions.get(sessionId);
   session?.storyRequest?.abort();
@@ -201,6 +219,7 @@ export async function finishActiveStory(
   session.alreadyListening = false;
   session.nextPoi = undefined;
   if (reason !== 'ended') session.storyContinuation = undefined;
+  if (reason === 'ended' || reason === 'skipped') (session.spokenProviderIds ??= new Set()).add(moment.entityId);
   session.conversationRuntime.storyFinished(momentId);
   if (moment) {
     session.journeyState.finishStory({ momentId: moment.momentId, reason: reason === 'ended' ? 'completed' : reason,
@@ -240,7 +259,6 @@ export async function finishActiveStory(
 
 export interface PingResult extends Omit<DrivePingResult, 'poi'> {
   poi?: NearbyPlace;
-  suggestedPoiId?: string;
 }
 
 export async function pingSession(
@@ -282,7 +300,7 @@ export async function pingSession(
   session.journeyState.updateMovement({mode: activeMode, latitude: lat, longitude: lng,
     headingDegrees: heading ?? undefined, speedKmh, observedAt: at});
   const areaCandidates = aheadDiscovery.topCandidates
-    .filter(candidate => ['city', 'town', 'locality', 'region'].includes(candidate.targetType) &&
+    .filter(candidate => !candidate.projectedSettlement && ['city', 'town', 'locality', 'region'].includes(candidate.targetType) &&
       candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters)
     .map(candidate => ({
       ...(candidate.targetType === 'region' ? {region: candidate.name} :
@@ -296,8 +314,22 @@ export async function pingSession(
     session.journeyState.updateArea({source:'unknown'}, at);
     session.areaAnchor = undefined;
   }
-  const target = aheadDiscovery.decision.type === 'target_selected' ? aheadDiscovery.decision.target : undefined;
-  if (storyPreparation.enabled && target && !forceAheadRefresh && !dismissedPoiIds.has(target.providerId) &&
+  const narrativeCandidates = aheadDiscovery.topCandidates.filter(candidate =>
+    (activeMode !== 'vehicle' || candidate.isAhead) && !dismissedPoiIds.has(candidate.providerId) &&
+    !session.spokenProviderIds?.has(candidate.providerId));
+  const ranked = await Promise.all(narrativeCandidates.map(async candidate => {
+    const evidence = (await cachedDiscoveryKnowledge(candidate).catch(() => null))?.evidence;
+    const depth = evidence && selectNarrativeDepth(candidate.targetType, verifiedItems(evidence));
+    return { candidate, evidenceReady: !!evidence && storyAvailability(evidence).short, richCity: depth && depth.scale === 'city' ? depth.targetDurationSec : 0 };
+  }));
+  if (activeMode === 'vehicle') ranked.sort((a, b) => b.richCity - a.richCity);
+  const rankedCandidates = ranked.map(item => item.candidate);
+  const target = rankedCandidates[0];
+  const suggested = ranked.find(({ candidate, evidenceReady }) => evidenceReady &&
+    (candidate.distanceMeters <= driveDiscovery.fallbackDistanceM ||
+      candidate.distanceMeters / Math.max(speedKmh / 3.6, 1) <= session.params.leadTimeMin * 60 ||
+      (candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters)))?.candidate;
+  if (storyPreparationEnabledFor(session.userId) && target && !forceAheadRefresh && !dismissedPoiIds.has(target.providerId) &&
       session.experienceOffer?.poiId !== target.providerId &&
       (session.experienceOffers ?? 0) < storyPreparation.sessionOffers) {
     const id = randomUUID();
@@ -312,14 +344,9 @@ export async function pingSession(
     !dismissedPoiIds.has(target.providerId) && !session.spokenProviderIds?.has(target.providerId) &&
     !isCircuitOpen(session.userId) ? target : undefined, speedKmh);
   if (discoveryOnly) {
-    const suggested = !session.alreadyListening && !session.conversationRuntime.blocksNarration() && !session.storyRequest &&
-      !session.muted && !isCircuitOpen(session.userId) &&
-      (!session.lastStoryStartedAt || now-session.lastStoryStartedAt >= discoveryConfig.discoveryCooldownSeconds*1000)
-      ? aheadDiscovery.topCandidates.find(c => !dismissedPoiIds.has(c.providerId) && !session.spokenProviderIds?.has(c.providerId) &&
-        (c.distanceMeters <= driveDiscovery.fallbackDistanceM ||
-         c.distanceMeters / Math.max(speedKmh/3.6,1) <= session.params.leadTimeMin*60 ||
-         (c.targetType === 'city' && c.distanceMeters <= discoverySettings.cityContextRadiusMeters))) : undefined;
-    return {nextAction:'NONE', mode:activeMode, speedKmh, aheadDiscovery,suggestedPoiId:suggested?.providerId};
+    const canOffer = !session.pendingMode && !session.alreadyListening && !session.conversationRuntime.blocksNarration() &&
+      !session.storyRequest && !session.muted && !isCircuitOpen(session.userId);
+    return { nextAction: 'NONE', mode: activeMode, speedKmh, aheadDiscovery, suggestedPoiId: canOffer ? suggested?.providerId : undefined };
   }
   if (session.pendingMode) {
     return { nextAction: 'NONE', mode: activeMode, speedKmh, aheadDiscovery };
@@ -355,7 +382,7 @@ export async function pingSession(
       speedKmh,
       themeTags: session.params.themeTags,
       limit: poi.kDestinations,
-    }).filter(candidate => !dismissedPoiIds.has(candidate.poiId)).map(async (candidate) => ({
+    }).filter(candidate => !dismissedPoiIds.has(candidate.poiId) && !session.spokenProviderIds?.has(candidate.poiId)).map(async (candidate) => ({
       ...candidate,
       listenedRecently: await wasPoiListenedRecently(
         userId,
@@ -365,8 +392,7 @@ export async function pingSession(
     }))
   );
 
-  const live = aheadDiscovery.topCandidates.filter(candidate => !dismissedPoiIds.has(candidate.providerId)).sort((a, b) =>
-    Number(b.targetType === 'city') - Number(a.targetType === 'city'));
+  const live = rankedCandidates;
   const livePlaces = new Map(live.map(candidate => [candidate.providerId, {
     place_id: candidate.providerId, name: candidate.name, types: candidate.providerTypes,
     geometry: { location: { lat: candidate.latitude, lng: candidate.longitude } },
@@ -378,6 +404,8 @@ export async function pingSession(
       (!session.lastStoryStartedAt || now - session.lastStoryStartedAt >= discoveryConfig.discoveryCooldownSeconds * 1000)) {
     const offset = session.knowledgeOffset ?? 0;
     const pendingKnowledge = [...live.slice(offset), ...live.slice(0, offset)];
+    if (activeMode === 'vehicle') pendingKnowledge.sort((a, b) =>
+      Number(b.targetType === 'city') - Number(a.targetType === 'city'));
     let attempts = 0;
     const eligible: typeof live = [];
     for (const candidate of pendingKnowledge) {
@@ -389,19 +417,22 @@ export async function pingSession(
       eligible.push(candidate);
     }
     // Start the bounded free knowledge lookups together, retain deterministic priority.
-    const seeds = eligible.map(candidate => discoveryEvidence(candidate));
-    for (let i = 0; i < eligible.length; i++) {
-      const candidate = eligible[i];
-      const isCityContext = candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters;
-      const eta = candidate.distanceMeters / Math.max(speedKmh / 3.6, 1);
-      session.knowledgeOffset = (live.indexOf(candidate) + 1) % Math.max(1, live.length);
-      const evidence = await seeds[i];
-      if (!evidence || !storyAvailability(evidence).short) continue;
+    const evaluated = await Promise.all(eligible.map(async candidate => {
+      const evidence = await discoveryEvidence(candidate);
+      const depth = evidence && selectNarrativeDepth(candidate.targetType, verifiedItems(evidence));
+      return { candidate, evidence, richCity: depth && depth.scale === 'city' ? depth.targetDurationSec : 0 };
+    }));
+    if (activeMode === 'vehicle') evaluated.sort((a, b) => b.richCity - a.richCity);
+    const next = evaluated.find(({ evidence }) => evidence && storyAvailability(evidence).short);
+    const last = next?.candidate ?? eligible.at(-1);
+    if (last) session.knowledgeOffset = (live.indexOf(last) + 1) % Math.max(1, live.length);
+    if (next?.evidence) {
+      const { candidate, evidence } = next;
+      const cityNearby = candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters;
       evidenceByPoi.set(candidate.providerId, evidence);
       storyCandidates.push({ poiId: candidate.providerId, placeName: candidate.name,
-        distanceMeters: isCityContext ? 0 : candidate.distanceMeters,
-        etaSeconds: isCityContext ? undefined : eta });
-      break;
+        distanceMeters: cityNearby ? 0 : candidate.distanceMeters,
+        etaSeconds: cityNearby ? undefined : candidate.distanceMeters / Math.max(speedKmh / 3.6, 1) });
     }
   }
   for (const candidate of localCandidates) {
@@ -431,7 +462,8 @@ export async function pingSession(
 
   if (decision.type === 'hold') {
     await recordDecisionIfChanged(session, {type:'hold',holdReason:decision.reason}, now, storyCandidates.length);
-    return { nextAction: 'NONE', mode: activeMode, speedKmh, decision, aheadDiscovery };
+    return { nextAction: 'NONE', mode: activeMode, speedKmh, decision, aheadDiscovery,
+      suggestedPoiId: !session.alreadyListening && !session.conversationRuntime.blocksNarration() ? suggested?.providerId : undefined };
   }
 
   const place = livePlaces.get(decision.poiId) ?? localCandidateToNearbyPlace({
@@ -470,7 +502,7 @@ export async function pingSession(
     narration = await requestContext.run({ userId, storyCorrelationId: momentId }, () => generateNarrationFromPlan(narrativePlan, {
       brief, policy, language: session.params.language,
       narrationStyle: session.params.narrationStyle, userId, signal: request.signal, completeAudio: true,
-      trace: { sessionId, momentId, objectType: selectedEvidence.category },
+      trace: { sessionId, momentId, poiId: decision.poiId, objectType: selectedEvidence.category },
     }));
     request.signal.throwIfAborted();
     if (sessions.get(sessionId) !== session || session.storyRequest !== request) throw new Error('Story request superseded');

@@ -5,7 +5,7 @@ import { explorePlaybackTarget, type StoryPlaybackIdentity } from '../src/presen
 import { selectionFailurePresentation, ExplicitStorySelection, type StoryChoice, type SelectionDependencies } from '../src/features/live/explicitStorySelection';
 import { readPreferences, persistPreferences } from '../src/context/preferenceStorage';
 import { createMeasurementFormatter } from '../src/localization/measurements';
-import { MapCameraController, nearestHeading, cameraReliability, markersInViewport } from '../src/presentation/mapCamera';
+import { MapCameraController, nearestHeading, cameraReliability, markersInViewport, relativePoiDirection } from '../src/presentation/mapCamera';
 import { ExplorationWakeLock, shouldKeepExplorationAwake } from '../src/features/live/explorationWakeLock';
 import type { SelectedStoryResult } from '@heycity/shared';
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -57,7 +57,21 @@ async function selections() {
     request: async () => { throw new Error('422'); },
     failed: (_selected, _error, stage) => assert.equal(stage, 'request'),
   });
-  assert.equal(controller.holdsAutomaticNarration, false, 'a failed request without media releases automatic narration');
+  assert.equal(controller.holdsAutomaticNarration, true, 'Pelham: city B cannot replace failed selected POI A');
+  const retryKeys: string[] = [];
+  const failureDeps = { ...deps,
+    request: async (_choice: StoryChoice, requestId: string) => { retryKeys.push(requestId); throw new Error('503'); },
+    newRequestForError: () => true,
+  };
+  await controller.select(choice('shore-park'), failureDeps);
+  await controller.select(choice('shore-park'), failureDeps);
+  assert.equal(new Set(retryKeys).size, 2, 'a manual retry after a terminal response creates a new attempt');
+  const interruptedDeps = { ...failureDeps, newRequestForError: () => false };
+  await controller.select(choice('connection-lost'), interruptedDeps);
+  controller.releaseFailedOwnership();
+  assert.equal(controller.holdsAutomaticNarration, false, 'a terminal vehicle selection releases the dock and automatic narration');
+  await controller.select(choice('connection-lost'), interruptedDeps);
+  assert.equal(retryKeys[2], retryKeys[3], 'an ambiguous transport outcome keeps the request id');
   controller.cancel();
   assert.equal(controller.holdsAutomaticNarration, false);
 }
@@ -72,15 +86,36 @@ function availabilityCache() {
   assert.equal(cache.state('a', 'long', 1099), 'unknown');
   assert.equal(cache.state('a', 'short', 1100), 'unknown');
   assert(cache.expire(1100));
-  cache.record('a', 'short', 'ready');
+  cache.replacePreparedAudio({ poiId: 'a', ttlMs: 3000 });
   cache.record('a', 'long', 'unavailable');
   assert.equal(cache.state('a'), 'ready');
+  cache.record('shore-park', 'short', 'temporary_failure');
+  assert(cache.unavailableIds().includes('shore-park'));
+  cache.record('manhattan-fixture', 'short', 'text_only');
+  assert(cache.unavailableIds().includes('manhattan-fixture'));
+  cache.clearOutcome('shore-park', 'short');
+  assert.equal(cache.state('shore-park'), 'unknown', 'a successful retry clears temporary suppression');
   assert.equal(cache.state('a', 'long'), 'unavailable');
+  assert(cache.replacePreparedAudio());
+  assert.equal(cache.state('a'), 'unknown', 'an invalidated artifact cannot keep advertising prepared audio');
   assert(!cache.observeRevision('v1'));
   assert(cache.observeRevision('v2'));
   assert.equal(cache.state('a'), 'unknown');
 }
 availabilityCache();
+
+function relativeMapDirection() {
+  const origin = { latitude: 40.887, longitude: -73.787 };
+  const fix = { heading: 359, speedKmh: 35, timestampMs: 2000, accuracyMeters: 10 };
+  const north = { ...origin, latitude: origin.latitude + 0.003 };
+  assert.equal(relativePoiDirection(origin, north, fix, 2500), 'ahead');
+  assert.equal(relativePoiDirection(origin, { ...origin, longitude: origin.longitude + 0.003 }, fix, 2500), 'right');
+  assert.equal(relativePoiDirection(origin, { ...origin, longitude: origin.longitude - 0.003 }, fix, 2500), 'left');
+  assert.equal(relativePoiDirection(origin, { ...origin, latitude: origin.latitude - 0.003 }, fix, 2500), 'behind');
+  assert.equal(relativePoiDirection(origin, north, fix, 30_000), undefined);
+  assert.equal(relativePoiDirection(origin, north, { ...fix, speedKmh: 0 }, 2500), undefined);
+}
+relativeMapDirection();
 
 function exploreCardPlayback() {
   const playback = {
@@ -232,6 +267,8 @@ function drivePresentation() {
   assert.equal(drivePlaceAction('ready'), true);
   assert.equal(drivePlaceAction('checking'), false);
   assert.equal(drivePlaceAction('unavailable'), false);
+  assert.equal(drivePlaceAction('text_only'), false);
+  assert.equal(drivePlaceAction('temporary_failure'), true);
 
   const title = 'Национальный историко-культурный музей-заповедник промышленной истории';
   const playback: StoryPlaybackIdentity = {
@@ -260,3 +297,42 @@ function drivePresentation() {
 }
 
 void (async () => { drivePresentation(); await selections(); await units(); camera(); drivingCameraReplay(); await wake(); console.log('native selection, units persistence, camera and keep-awake behavioral regressions passed'); })();
+
+async function verifyJourneyCheckpoint() {
+  const { canActivateInteractiveVoice, canPollJourney, readJourneyCheckpoint, saveJourneyCheckpoint } =
+    await import('../src/features/live/journeyCheckpoint');
+  let stored: string | null = null;
+  const storage = {
+    getItemAsync: async () => stored,
+    setItemAsync: async (_key: string, value: string) => { stored = value; },
+    deleteItemAsync: async () => { stored = null; },
+  };
+  const sessionId = 'drive_12345_test';
+  const checkpoint = { owner: 'staging-account-a', sessionId, savedAt: 100,
+    dismissed: ['completed-poi', 'skipped-poi'],
+    pin: { id: 'pin', title: 'Pinned place', distanceMeters: 100, coordinate: { latitude: 1, longitude: 2 } },
+    finish: { sessionId, momentId: 'completed-moment', reason: 'ended' as const } };
+  await saveJourneyCheckpoint(storage, checkpoint);
+  assert.deepEqual(await readJourneyCheckpoint(storage, checkpoint.owner, true, 101), checkpoint);
+  assert.equal(await readJourneyCheckpoint(storage, 'other-account', true, 101), undefined);
+  assert.equal(await readJourneyCheckpoint(storage, checkpoint.owner, true, 100 + 13 * 60 * 60 * 1000), undefined);
+  const privateResume = await readJourneyCheckpoint(storage, checkpoint.owner, false, 101);
+  assert.equal(privateResume?.sessionId, sessionId);
+  assert.deepEqual(privateResume?.dismissed, []);
+  assert.equal(privateResume?.pin, undefined);
+  assert.equal(canPollJourney('inactive', sessionId, sessionId), false);
+  assert.equal(canPollJourney('background', sessionId, sessionId), false);
+  assert.equal(canPollJourney('active', sessionId, sessionId), true);
+  assert.equal(canPollJourney('active', 'replacement', sessionId), false);
+  const voice = { benchmark: true, foreground: true, authenticated: true, mode: 'walking' as const };
+  assert.equal(canActivateInteractiveVoice(voice), true);
+  assert.equal(canActivateInteractiveVoice({ ...voice, benchmark: false }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, mode: 'vehicle' }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, mode: undefined }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, foreground: false }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, authenticated: false }), false);
+  await saveJourneyCheckpoint(storage);
+  assert.equal(await readJourneyCheckpoint(storage, checkpoint.owner, true, 101), undefined);
+  console.log('journey checkpoint, foreground ping and Talk gates passed');
+}
+void verifyJourneyCheckpoint().catch(error => { console.error(error); process.exitCode = 1; });

@@ -67,6 +67,8 @@ export interface DiscoveryCandidate extends CandidateGeometry {
   userRatingCount?: number;
   providerTypes: string[];
   importanceScore?: number;
+  /** Anticipated locality; does not establish that the user entered it. */
+  projectedSettlement?: true;
 }
 
 export type AheadDiscoveryDecision =
@@ -140,7 +142,9 @@ export interface MomentPlan {
 }
 export interface NarrativeBeat { kind: NarrativeBeatKind; objective: string }
 export interface StoryAvailability { short: boolean; long: boolean; evidenceStatus?: 'ready' | 'unknown' | 'unavailable' }
-export type StoryAvailabilityState = 'unknown' | 'checking' | 'ready' | 'unavailable';
+export type StoryAvailabilityState = 'unknown' | 'checking' | 'ready' | 'text_only' | 'unavailable' | 'temporary_failure';
+export type StoryFailureClass = 'insufficient_evidence' | 'entity_resolution' | 'planning' | 'generation' |
+  'tts' | 'audio_delivery' | 'playback' | 'transient';
 export interface StoryEvidenceHint { poiId: string; status: 'ready' | 'unavailable'; ttlMs: number }
 
 export interface NarrativePlan extends NarrativePlanInput {
@@ -190,8 +194,12 @@ export interface NarrativeAttribution {
 export type StoryDiscovery = Pick<DiscoveryCandidate, 'providerId' | 'name' | 'targetType' | 'latitude' | 'longitude'>;
 
 export interface DrivePingResult {
+  storyExperiencePilot?: true;
+  preparedAudio?: { poiId: string; ttlMs: number };
   storyEvidenceRevision?: string;
   storyEvidenceHint?: StoryEvidenceHint;
+  /** Server-approved narrative offer, independent of geographic map ranking. */
+  suggestedPoiId?: string;
   storyDiscoveries?: StoryDiscovery[];
   nextAction: 'PLAY' | 'NONE';
   /** Opaque playback identity required by the finish endpoint. */

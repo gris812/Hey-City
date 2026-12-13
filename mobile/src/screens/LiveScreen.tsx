@@ -1,9 +1,11 @@
+import { isStoryAutoSuppressed } from '../features/live/storyAvailabilityCache';
 import { explorePlaybackTarget } from '../presentation/livePresentation';
 import { returningGreeting } from '../context/appIdentity';
 import { distanceMeters } from '../demo/guidedTour/distance';
 import { useMeasurements } from '../localization/useMeasurements';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
+  AppState,
   Alert,
   View,
   Text,
@@ -148,7 +150,6 @@ export function LiveScreen() {
     const timer = setTimeout(() => setGreeting(undefined), 6000);
     return () => clearTimeout(timer);
   }, []);
-  const [pinnedTarget, setPinnedTarget] = useState<ExploreNearbyPlace>();
   const [mapTarget, setMapTarget] = useState<ExploreNearbyPlace>();
   const [explorationStopped, setExplorationStopped] = useState(false);
   const [selectedInterests, setSelectedInterests] = useState<string[]>(['Hidden Gems', 'Local Life']);
@@ -176,10 +177,11 @@ export function LiveScreen() {
     guideLanguage: preferences.guideLanguage,
   });
   const {
+    pinnedTarget, setPinnedTarget,
     driveDiscoveryOn,
     sessionId,
     sessionError,
-    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, stopTracking,
+    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, stopTracking, suppressAutomaticTarget,
     dismissStoryNotice,
     dismissExplicitTarget,
     explicitTarget,
@@ -202,7 +204,7 @@ export function LiveScreen() {
     aheadRefreshStatus,
     presentation,
     tellPlaceNow,
-    selectionAvailability, storyAvailabilityFor,
+    selectionAvailability, storyAvailabilityFor, recordVisiblePlace,
     startSession,
     stopSession,
     toggleTheme,
@@ -256,7 +258,7 @@ export function LiveScreen() {
   const selectStoryForPlace = (place: ExploreNearbyPlace, level: 'short' | 'long' = 'short') => {
     setSelectedExplorePlace(null);
     setMapTarget(undefined);
-    void tellPlaceNow(place, level);
+    void tellPlaceNow(place, level, shouldUseDrivePresentation(movementMode, Boolean(sessionId)));
   };
   const retryExploration = () => {
     const target = presentation.playback?.target;
@@ -292,7 +294,7 @@ export function LiveScreen() {
   const aheadDecision = lastResult?.aheadDiscovery?.decision;
   const automaticTarget = aheadDecision?.type === 'target_selected' ? aheadDecision.target : null;
   const aheadTarget = automaticTarget && !dismissedPoiIds.includes(automaticTarget.providerId) &&
-    storyAvailabilityFor(automaticTarget.providerId) !== 'unavailable' ? automaticTarget : null;
+    !isStoryAutoSuppressed(storyAvailabilityFor(automaticTarget.providerId)) ? automaticTarget : null;
   const liveDistance = (latitude: number, longitude: number, fallback: number) =>
     deviceLocation ? distanceMeters(deviceLocation, { latitude, longitude }) : fallback;
   const aheadCandidates = lastResult?.aheadDiscovery?.topCandidates ?? [];
@@ -369,12 +371,26 @@ export function LiveScreen() {
       ...ownedTarget, targetType: selectedMetadata?.targetType, distanceMeters: selectedMetadata?.distanceMeters ?? Number.NaN,
     } : undefined),
     pinned: forDrive(pinnedTarget),
-    ahead: aheadTarget && exploreActiveTarget?.id === aheadTarget.providerId ? exploreActiveTarget : undefined,
-    nearby: exploreNearbyPlaces.find(place => !dismissedPoiIds.includes(place.id) &&
-      storyAvailabilityFor(place.id) !== 'unavailable') ??
-      exploreNearbyPlaces.find(place => !dismissedPoiIds.includes(place.id)),
+    ahead: lastResult?.aheadDiscovery?.topCandidates
+      .filter(candidate => candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) &&
+        !isStoryAutoSuppressed(storyAvailabilityFor(candidate.providerId)))
+      .filter(candidate => candidate.providerId === lastResult?.suggestedPoiId &&
+        (storyAvailabilityFor(candidate.providerId) === 'ready' ||
+          (lastResult?.storyEvidenceHint?.poiId === candidate.providerId && lastResult.storyEvidenceHint.status === 'ready')))
+      .map(candidate => forDrive({ id: candidate.providerId, title: candidate.name, targetType: candidate.targetType,
+        coordinate: { latitude: candidate.latitude, longitude: candidate.longitude }, distanceMeters: candidate.distanceMeters }))[0],
   }) : undefined;
   const vehicleStory = driveView ? driveStory(presentation) : undefined;
+  const surfacedPoiId = focused && mode === 'city_explorer' && !driveDetailsOpen && !vehicleStory &&
+    lastResult?.storyExperiencePilot && vehicleCandidate?.place.id;
+  useEffect(() => {
+    if (!sessionId || !surfacedPoiId) return;
+    // Report only an actually rendered card that remained long enough to be visible.
+    const timer = setTimeout(() => {
+      if (AppState.currentState === 'active') recordVisiblePlace(sessionId, surfacedPoiId);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [recordVisiblePlace, sessionId, surfacedPoiId]);
   const showStoryNotice = storyNotice && vehicleStory?.phase !== 'error' && vehicleStory?.phase !== 'text_only';
   const backendWalkingStoryVisible = Boolean(
     mode === 'city_explorer' &&
@@ -762,7 +778,7 @@ export function LiveScreen() {
           markers={selectablePlaces}
           nearbyPlaces={selectablePlaces.filter(place => !dismissedPoiIds.includes(place.id))}
           greeting={greeting && !driveView && identity.status === 'authenticated' ? t(greeting) : undefined}
-          mapTarget={visibleMapTarget}
+          mapTarget={explicitTarget ? undefined : visibleMapTarget}
           vehicleCameraActive={focused && Boolean(sessionId)}
           currentLocation={deviceLocation ?? undefined}
           onStopTracking={place => {
@@ -785,6 +801,7 @@ export function LiveScreen() {
           onStopDriveStory={() => void finishStory('skipped')}
           onDriveTranscript={() => { if (canOpenDriveDetails(lastMotion, Date.now())) openTranscript(); }}
           onSelectPlace={place => {
+            if (explicitTarget?.id !== place.id) dismissExplicitTarget();
             dismissStoryNotice();
             setMapTarget(place);
             setSelectedExplorePlace(!driveView || canOpenDriveDetails(lastMotion, Date.now()) ? place : null);
@@ -797,7 +814,7 @@ export function LiveScreen() {
           voiceLabel={preferences.appLanguage === 'ru'
             ? (realtimeVoiceState === 'closed' ? 'Говорить' : 'Закончить')
             : (realtimeVoiceState === 'closed' ? 'Talk' : 'End voice')}
-          onToggleVoice={backendWalkingStoryVisible ? () => {
+          onToggleVoice={realtimeBenchmarkEnabled && movementMode === 'walking' && identity.status === 'authenticated' && !driveView && backendWalkingStoryVisible ? () => {
             if (realtimeVoiceState === 'closed' || realtimeVoiceState === 'error' || realtimeVoiceState === 'permission_error') {
               void activateRealtimeVoice();
             } else {
@@ -1393,7 +1410,12 @@ export function LiveScreen() {
           presentation.activeTarget?.id === selectedExplorePlace.id &&
           presentation.playback?.transcript
         )}
-        onClose={() => { setSelectedExplorePlace(null); setMapTarget(undefined); dismissExplicitTarget(); }}
+        onClose={() => {
+          if (driveView && selectedExplorePlace) suppressAutomaticTarget(selectedExplorePlace.id);
+          setSelectedExplorePlace(null);
+          setMapTarget(undefined);
+          dismissExplicitTarget();
+        }}
         onPin={() => {
           if (!selectedExplorePlace) return;
           setPinnedTarget(selectedExplorePlace);

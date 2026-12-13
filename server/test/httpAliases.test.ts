@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
-import { Readable, Writable } from 'node:stream';
-import { Application } from 'express';
-
-interface HandleableApp {
-  handle: (req: never, res: never) => void;
-}
+import { once } from 'node:events';
 
 async function run(): Promise<void> {
   process.env.AUTH_DISABLED = 'true';
@@ -12,24 +7,28 @@ async function run(): Promise<void> {
   const { createApp } = await import('../src/app');
   const app = createApp();
 
-  const listener = app.listen(0);
+  const listener = app.listen(0, '127.0.0.1');
   try {
+    await once(listener, 'listening');
     const address = listener.address() as { port: number };
-    const missingMedia = await fetch(`http://127.0.0.1:${address.port}/media/missing.mp3`);
-    assert.equal(
-      missingMedia.headers.get('cross-origin-resource-policy'),
-      'cross-origin',
-      'WebApp may play media served from the API sibling origin'
-    );
+    await verifyRoutes(`http://127.0.0.1:${address.port}`);
   } finally {
-    await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
   }
+}
 
+async function verifyRoutes(baseUrl: string): Promise<void> {
+  const missingMedia = await fetch(`${baseUrl}/media/missing.mp3`);
+  assert.equal(
+    missingMedia.headers.get('cross-origin-resource-policy'),
+    'cross-origin',
+    'WebApp may play media served from the API sibling origin'
+  );
   process.env.AUTH_DISABLED = 'false';
   process.env.NODE_ENV = 'test';
   const guestHeaders = { 'x-hey-city-guest-id': 'guest_test123_abcdefg' };
   const guestStart = await post<{ sessionId: string }>(
-    app,
+    baseUrl,
     '/drive/session/start',
     {
       themeTags: ['mixed'],
@@ -47,7 +46,7 @@ async function run(): Promise<void> {
     nextAction: 'PLAY' | 'NONE';
     aheadDiscovery?: { decision: { type: string; reason?: string } };
   }>(
-    app,
+    baseUrl,
     '/drive/session/ping',
     {
       sessionId: guestStart.sessionId,
@@ -61,15 +60,24 @@ async function run(): Promise<void> {
     guestHeaders
   );
   assert.ok(guestPing.aheadDiscovery, 'guest Explore receives Ahead Discovery diagnostics');
+  const foreignResume = await post<{ sessionId: string; resumed: boolean }>(baseUrl, '/drive/session/start',
+    { resumeSessionId: guestStart.sessionId }, { 'x-hey-city-guest-id': 'guest_other123_abcdefg' });
+  assert.equal(foreignResume.resumed, false);
+  assert.notEqual(foreignResume.sessionId, guestStart.sessionId);
+  const guestResume = await post<{ sessionId: string; resumed: boolean; mode: string }>(baseUrl, '/drive/session/start',
+    { resumeSessionId: guestStart.sessionId }, guestHeaders);
+  assert.equal(guestResume.resumed, true);
+  assert.equal(guestResume.sessionId, guestStart.sessionId);
+  assert.equal(guestResume.mode, 'vehicle');
   await post(
-    app,
+    baseUrl,
     '/drive/session/stop',
     { sessionId: guestStart.sessionId },
     guestHeaders
   );
   process.env.AUTH_DISABLED = 'true';
 
-  const start = await post<{ sessionId: string }>(app, '/sessions/start', {
+  const start = await post<{ sessionId: string }>(baseUrl, '/sessions/start', {
       themeTags: ['government'],
       narrationStyle: 'documentary',
       lengthSec: 40,
@@ -87,7 +95,7 @@ async function run(): Promise<void> {
       narrativePlan?: { poiId: string; mode: string; safety: { vehicleSafe: boolean } };
       estimatedDurationSec?: number;
       transcriptText?: string;
-  }>(app, `/sessions/${start.sessionId}/context`, {
+  }>(baseUrl, `/sessions/${start.sessionId}/context`, {
       lat: 40.7074,
       lng: -74.0104,
       heading: 180,
@@ -106,7 +114,7 @@ async function run(): Promise<void> {
   const second = await post<{
       nextAction: 'PLAY' | 'NONE';
       decision?: { type: string; reason?: string };
-  }>(app, `/sessions/${start.sessionId}/context`, {
+  }>(baseUrl, `/sessions/${start.sessionId}/context`, {
       lat: 40.7073,
       lng: -74.0105,
       heading: 90,
@@ -121,7 +129,7 @@ async function run(): Promise<void> {
       ok: boolean;
       activeStoryWasPlaying: boolean;
       reason: string;
-  }>(app, `/sessions/${start.sessionId}/story/end`, {
+  }>(baseUrl, `/sessions/${start.sessionId}/story/end`, {
       reason: 'skipped',
       momentId: first.momentId,
     });
@@ -132,7 +140,7 @@ async function run(): Promise<void> {
   const afterStoryEnd = await post<{
       nextAction: 'PLAY' | 'NONE';
       decision?: { type: string; reason?: string };
-  }>(app, `/sessions/${start.sessionId}/context`, {
+  }>(baseUrl, `/sessions/${start.sessionId}/context`, {
       lat: 40.7073,
       lng: -74.0105,
       heading: 90,
@@ -143,8 +151,42 @@ async function run(): Promise<void> {
   assert.equal(afterStoryEnd.decision?.type, 'hold');
   assert.equal(afterStoryEnd.decision?.reason, 'cooldown_active');
 
+  const reattached = await post<{ sessionId: string; resumed: boolean }>(baseUrl, '/drive/session/start',
+    { resumeSessionId: start.sessionId, pendingFinish: { reason: 'ended', momentId: first.momentId } });
+  assert.equal(reattached.resumed, true);
+  assert.equal(reattached.sessionId, start.sessionId);
+  const { getSession } = await import('../src/services/driveSession');
+  assert.equal(getSession(start.sessionId)?.journeyState.getActiveMoment(), undefined);
+  assert(getSession(start.sessionId)?.spokenProviderIds?.has(first.decision!.poiId!));
+  const missing = await post<{ sessionId: string; resumed: boolean }>(baseUrl, '/drive/session/start',
+    { resumeSessionId: 'drive_12345_missing' });
+  assert.equal(missing.resumed, false);
+  assert.notEqual(missing.sessionId, start.sessionId);
+
+  const interrupted = await post<{ nextAction: string; momentId: string; poi: { place_id: string } }>(
+    baseUrl, `/sessions/${missing.sessionId}/context`, {
+      lat: 40.7074, lng: -74.0104, heading: 180, speed: 35, timestamp: Date.now(),
+    }
+  );
+  assert.equal(interrupted.nextAction, 'PLAY');
+  assert.equal(getSession(missing.sessionId)?.journeyState.getActiveMoment()?.momentId, interrupted.momentId);
+  const recovered = await post<{ sessionId: string; resumed: boolean }>(baseUrl, '/drive/session/start', {
+    resumeSessionId: missing.sessionId,
+    pendingFinish: { reason: 'ended', momentId: interrupted.momentId },
+  });
+  assert.equal(recovered.resumed, true);
+  const recoveredSession = getSession(recovered.sessionId);
+  assert.equal(recoveredSession?.journeyState.getActiveMoment(), undefined);
+  assert(recoveredSession?.spokenProviderIds?.has(interrupted.poi.place_id));
+  for (let refresh = 0; refresh < 3; refresh++) {
+    const replay = await post<{ nextAction: string; poi?: { place_id: string } }>(baseUrl, `/sessions/${recovered.sessionId}/context`, {
+      lat: 40.7074, lng: -74.0104, heading: 180, speed: 35, timestamp: Date.now() + refresh * 1000,
+    });
+    if (replay.nextAction === 'PLAY') assert.notEqual(replay.poi?.place_id, interrupted.poi.place_id);
+  }
+
   const nearby = await get<{ candidates: Array<{ place_id: string; name: string }> }>(
-    app,
+    baseUrl,
     '/pois/nearby?lat=40.7074&lng=-74.0104&speed=35&theme=government'
   );
   assert.ok(nearby.candidates.length > 0);
@@ -154,7 +196,7 @@ async function run(): Promise<void> {
       transcriptText: string;
       estimatedDurationSec: number;
       audioUrl: string;
-  }>(app, '/stories/generate', {
+  }>(baseUrl, '/stories/generate', {
       poiId: 'poi_federal_hall',
       lang: 'en',
       theme: 'government',
@@ -170,7 +212,7 @@ async function run(): Promise<void> {
   assert.ok(story.audioUrl.startsWith('https://example.com/tts/'));
 
   const sample = await post<{ transcriptText: string; audioUrl: string }>(
-    app,
+    baseUrl,
     '/stories/voice-sample',
     { voiceId: 'dana', lang: 'ru' }
   );
@@ -180,88 +222,23 @@ async function run(): Promise<void> {
   console.log('httpAliases tests passed');
 }
 
-async function post<T>(
-  app: Application,
-  url: string,
-  body: object,
-  headers?: Record<string, string>
-): Promise<T> {
-  return dispatch<T>(app, 'POST', url, body, headers);
-}
-
-async function get<T>(app: Application, url: string): Promise<T> {
-  return dispatch<T>(app, 'GET', url);
-}
-
-async function dispatch<T>(
-  app: Application,
-  method: 'GET' | 'POST',
-  url: string,
-  body?: object,
-  headers?: Record<string, string>
-): Promise<T> {
-  const payload = body ? Buffer.from(JSON.stringify(body)) : Buffer.alloc(0);
-  const req = new Readable({
-    read() {
-      this.push(payload);
-      this.push(null);
-    },
-  }) as Readable & {
-    method: string;
-    url: string;
-    headers: Record<string, string>;
-  };
-  req.method = method;
-  req.url = url;
-  req.headers = {
-    'content-type': 'application/json',
-    'content-length': String(payload.length),
-    ...headers,
-  };
-
-  const chunks: Buffer[] = [];
-  const res = new Writable({
-    write(chunk, _encoding, callback) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      callback();
-    },
-  }) as Writable & {
-    statusCode: number;
-    headers: Record<string, string | number | string[]>;
-    setHeader: (name: string, value: string | number | string[]) => void;
-    getHeader: (name: string) => string | number | string[] | undefined;
-    end: (chunk?: unknown) => Writable;
-  };
-  res.statusCode = 200;
-  res.headers = {};
-  res.setHeader = (name, value) => {
-    res.headers[name.toLowerCase()] = value;
-  };
-  res.getHeader = (name) => res.headers[name.toLowerCase()];
-
-  const responseDone = new Promise<void>((resolve) => {
-    const originalEnd = res.end.bind(res);
-    res.end = (chunk?: unknown) => {
-      if (chunk !== undefined) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-      }
-      originalEnd();
-      resolve();
-      return res;
-    };
+async function post<T>(baseUrl: string, url: string, body: object, headers?: Record<string, string>): Promise<T> {
+  const response = await fetch(baseUrl + url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
   });
+  return readResponse<T>(response);
+}
 
-  (app as unknown as HandleableApp).handle(req as never, res as never);
-  await responseDone;
+async function get<T>(baseUrl: string, url: string): Promise<T> {
+  return readResponse<T>(await fetch(baseUrl + url));
+}
 
-  const text = Buffer.concat(chunks).toString('utf8');
-  const data = JSON.parse(text) as T | { error?: string };
-  if (res.statusCode < 200 || res.statusCode >= 300) {
-    throw new Error(
-      typeof data === 'object' && data && 'error' in data
-        ? data.error
-        : `HTTP ${res.statusCode}`
-    );
+async function readResponse<T>(response: Response): Promise<T> {
+  const data = await response.json() as T | { error?: string };
+  if (!response.ok) {
+    throw new Error(typeof data === 'object' && data && 'error' in data ? data.error : `HTTP ${response.status}`);
   }
   return data as T;
 }
