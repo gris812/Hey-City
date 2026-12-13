@@ -166,6 +166,23 @@ export function getSession(sessionId: string): DriveSession | null {
   return sessions.get(sessionId) ?? null;
 }
 
+/** Reattach a cold client without restoring detached microphone or playback ownership. */
+export async function resumeDriveJourney(sessionId: string, userId: string, finished?: { momentId: string; reason: 'ended' | 'skipped' }) {
+  const session = getSession(sessionId);
+  if (!session || session.userId !== userId) return null;
+  session.storyRequest?.abort();
+  invalidateStoryPreparation(session);
+  if (session.realtimeVoiceSession) {
+    await session.realtimeVoiceSession.close('drive_session_ended').catch(() => console.warn('drive_resume_voice_close_failed'));
+  }
+  session.conversationRuntime.clear();
+  const moment = session.journeyState.getActiveMoment();
+  if (moment) {
+    await finishActiveStory(session.id, finished?.momentId === moment.momentId ? finished.reason : 'skipped', moment.momentId);
+  }
+  return getSession(sessionId) === session ? session : null;
+}
+
 export function stopSession(sessionId: string): boolean {
   const session = sessions.get(sessionId);
   session?.storyRequest?.abort();
@@ -202,6 +219,7 @@ export async function finishActiveStory(
   session.alreadyListening = false;
   session.nextPoi = undefined;
   if (reason !== 'ended') session.storyContinuation = undefined;
+  if (reason === 'ended' || reason === 'skipped') (session.spokenProviderIds ??= new Set()).add(moment.entityId);
   session.conversationRuntime.storyFinished(momentId);
   if (moment) {
     session.journeyState.finishStory({ momentId: moment.momentId, reason: reason === 'ended' ? 'completed' : reason,
@@ -364,7 +382,7 @@ export async function pingSession(
       speedKmh,
       themeTags: session.params.themeTags,
       limit: poi.kDestinations,
-    }).filter(candidate => !dismissedPoiIds.has(candidate.poiId)).map(async (candidate) => ({
+    }).filter(candidate => !dismissedPoiIds.has(candidate.poiId) && !session.spokenProviderIds?.has(candidate.poiId)).map(async (candidate) => ({
       ...candidate,
       listenedRecently: await wasPoiListenedRecently(
         userId,

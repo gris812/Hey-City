@@ -297,3 +297,42 @@ function drivePresentation() {
 }
 
 void (async () => { drivePresentation(); await selections(); await units(); camera(); drivingCameraReplay(); await wake(); console.log('native selection, units persistence, camera and keep-awake behavioral regressions passed'); })();
+
+async function verifyJourneyCheckpoint() {
+  const { canActivateInteractiveVoice, canPollJourney, readJourneyCheckpoint, saveJourneyCheckpoint } =
+    await import('../src/features/live/journeyCheckpoint');
+  let stored: string | null = null;
+  const storage = {
+    getItemAsync: async () => stored,
+    setItemAsync: async (_key: string, value: string) => { stored = value; },
+    deleteItemAsync: async () => { stored = null; },
+  };
+  const sessionId = 'drive_12345_test';
+  const checkpoint = { owner: 'staging-account-a', sessionId, savedAt: 100,
+    dismissed: ['completed-poi', 'skipped-poi'],
+    pin: { id: 'pin', title: 'Pinned place', distanceMeters: 100, coordinate: { latitude: 1, longitude: 2 } },
+    finish: { sessionId, momentId: 'completed-moment', reason: 'ended' as const } };
+  await saveJourneyCheckpoint(storage, checkpoint);
+  assert.deepEqual(await readJourneyCheckpoint(storage, checkpoint.owner, true, 101), checkpoint);
+  assert.equal(await readJourneyCheckpoint(storage, 'other-account', true, 101), undefined);
+  assert.equal(await readJourneyCheckpoint(storage, checkpoint.owner, true, 100 + 13 * 60 * 60 * 1000), undefined);
+  const privateResume = await readJourneyCheckpoint(storage, checkpoint.owner, false, 101);
+  assert.equal(privateResume?.sessionId, sessionId);
+  assert.deepEqual(privateResume?.dismissed, []);
+  assert.equal(privateResume?.pin, undefined);
+  assert.equal(canPollJourney('inactive', sessionId, sessionId), false);
+  assert.equal(canPollJourney('background', sessionId, sessionId), false);
+  assert.equal(canPollJourney('active', sessionId, sessionId), true);
+  assert.equal(canPollJourney('active', 'replacement', sessionId), false);
+  const voice = { benchmark: true, foreground: true, authenticated: true, mode: 'walking' as const };
+  assert.equal(canActivateInteractiveVoice(voice), true);
+  assert.equal(canActivateInteractiveVoice({ ...voice, benchmark: false }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, mode: 'vehicle' }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, mode: undefined }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, foreground: false }), false);
+  assert.equal(canActivateInteractiveVoice({ ...voice, authenticated: false }), false);
+  await saveJourneyCheckpoint(storage);
+  assert.equal(await readJourneyCheckpoint(storage, checkpoint.owner, true, 101), undefined);
+  console.log('journey checkpoint, foreground ping and Talk gates passed');
+}
+void verifyJourneyCheckpoint().catch(error => { console.error(error); process.exitCode = 1; });

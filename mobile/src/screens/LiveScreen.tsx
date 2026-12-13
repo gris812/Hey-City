@@ -150,7 +150,6 @@ export function LiveScreen() {
     const timer = setTimeout(() => setGreeting(undefined), 6000);
     return () => clearTimeout(timer);
   }, []);
-  const [pinnedTarget, setPinnedTarget] = useState<ExploreNearbyPlace>();
   const [mapTarget, setMapTarget] = useState<ExploreNearbyPlace>();
   const [explorationStopped, setExplorationStopped] = useState(false);
   const [selectedInterests, setSelectedInterests] = useState<string[]>(['Hidden Gems', 'Local Life']);
@@ -178,6 +177,7 @@ export function LiveScreen() {
     guideLanguage: preferences.guideLanguage,
   });
   const {
+    pinnedTarget, setPinnedTarget,
     driveDiscoveryOn,
     sessionId,
     sessionError,
@@ -814,7 +814,7 @@ export function LiveScreen() {
           voiceLabel={preferences.appLanguage === 'ru'
             ? (realtimeVoiceState === 'closed' ? 'Говорить' : 'Закончить')
             : (realtimeVoiceState === 'closed' ? 'Talk' : 'End voice')}
-          onToggleVoice={!driveView && backendWalkingStoryVisible ? () => {
+          onToggleVoice={realtimeBenchmarkEnabled && movementMode === 'walking' && identity.status === 'authenticated' && !driveView && backendWalkingStoryVisible ? () => {
             if (realtimeVoiceState === 'closed' || realtimeVoiceState === 'error' || realtimeVoiceState === 'permission_error') {
               void activateRealtimeVoice();
             } else {

@@ -1,6 +1,8 @@
 import { StoryAvailabilityCache } from './storyAvailabilityCache';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Linking } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import { canActivateInteractiveVoice, canPollJourney, readJourneyCheckpoint, saveJourneyCheckpoint, type JourneyPin, type PendingJourneyFinish } from './journeyCheckpoint';
 import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
 import {
@@ -123,6 +125,8 @@ export function useDriveDiscoverySession(input: {
   const [audioProgress, setAudioProgress] = useState<number | undefined>();
   const [selectionAvailability, setSelectionAvailability] = useState<{ poiId: string; availability: StoryAvailability } | null>(null);
   const [movementMode, setMovementMode] = useState<'walking' | 'vehicle' | undefined>();
+  const movementModeRef = useRef(movementMode);
+  movementModeRef.current = movementMode;
   const [localPlaybackState, setLocalPlaybackState] = useState<PlaybackState>('idle');
   const [lastMotion, setLastMotion] = useState<DriveMotion | null>(null);
   const [deviceLocation, setDeviceLocation] = useState<{ latitude: number; longitude: number } | null>(null);
@@ -140,6 +144,11 @@ export function useDriveDiscoverySession(input: {
   const [realtimeBenchmarkExportStatus, setRealtimeBenchmarkExportStatus] = useState<string | null>(null);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
+  const mounted = useRef(true);
+  const storedOwner = useRef<string | undefined>(undefined);
+  const keepJourneyHistory = useRef(false);
+  const [pinnedTarget, updatePinnedTarget] = useState<JourneyPin>();
+  const pinRef = useRef<JourneyPin | undefined>(undefined);
   const explicitSelectionRef = useRef(new ExplicitStorySelection());
   const guideSync = useRef<{key:string; promise:Promise<void>} | undefined>(undefined);
   const syncGuide = useCallback((id:string, guest?:string) => {
@@ -155,13 +164,31 @@ export function useDriveDiscoverySession(input: {
   const startingRef = useRef(false);
   const requestRevisionRef = useRef(0);
   const activeMomentIdRef = useRef<string | null>(null);
-  const pendingFinish = useRef<{ sessionId: string; momentId: string; reason: 'ended' | 'skipped' } | undefined>(undefined);
+  const pendingFinish = useRef<PendingJourneyFinish | undefined>(undefined);
+  const checkpoint = useCallback(() => {
+    const owner = storedOwner.current;
+    const id = activeSessionIdRef.current;
+    if (!owner || !id) return Promise.resolve();
+    return saveJourneyCheckpoint(SecureStore, {
+      owner, sessionId: id, savedAt: Date.now(), finish: pendingFinish.current,
+      dismissed: keepJourneyHistory.current ? [...dismissedTargets.current] : [],
+      pin: keepJourneyHistory.current ? pinRef.current : undefined,
+    });
+  }, []);
+  const setPinnedTarget = useCallback((next?: JourneyPin | ((previous?: JourneyPin) => JourneyPin | undefined)) => {
+    pinRef.current = typeof next === 'function' ? next(pinRef.current) : next;
+    updatePinnedTarget(pinRef.current);
+    void checkpoint();
+  }, [checkpoint]);
   const flushFinish = useCallback(async (id: string) => {
     const current = pendingFinish.current;
     if (!current || current.sessionId !== id) return;
     await finishDriveStory(id, current.reason, sessionGuestIdRef.current, current.momentId);
-    if (pendingFinish.current === current) pendingFinish.current = undefined;
-  }, []);
+    if (pendingFinish.current === current) {
+      pendingFinish.current = undefined;
+      void checkpoint();
+    }
+  }, [checkpoint]);
   const dismissExplicitTarget = useCallback(() => {
     if (!activeMomentIdRef.current && !explicitSelectionRef.current.isPreparing) {
       explicitSelectionRef.current.cancel();
@@ -188,7 +215,7 @@ export function useDriveDiscoverySession(input: {
   const sessionGuestIdRef = useRef<string | undefined>(undefined);
 
   const startSession = useCallback(async () => {
-    if (startingRef.current || activeSessionIdRef.current) return;
+    if (!mounted.current || startingRef.current || activeSessionIdRef.current || identity.status === 'loading') return;
     startingRef.current = true;
     setSessionError(null);
 
@@ -232,10 +259,17 @@ export function useDriveDiscoverySession(input: {
       }
 
       const profile = shouldLoadProfile(identity)
-        ? profileRef.current ?? (await getProfile())
+        ? await getProfile()
         : null;
       if (profile) profileRef.current = profile;
-      const { sessionId: id } = await startDriveSession({
+      const owner = JSON.stringify([config.apiBase, profile?.id ?? guestId]);
+      const keepHistory = profile?.historyEnabled === true;
+      const saved = await readJourneyCheckpoint(SecureStore, owner, keepHistory)
+        .catch(() => { console.warn('journey_checkpoint_read_failed'); return undefined; });
+      if (!mounted.current || ownerKeyRef.current !== ownerKey) return;
+      const { sessionId: id, mode, resumed } = await startDriveSession({
+        resumeSessionId: saved?.sessionId,
+        pendingFinish: saved?.finish,
         mode: 'walking',
         autoMode: true,
         themeTags: themes,
@@ -248,16 +282,27 @@ export function useDriveDiscoverySession(input: {
         autoplay,
         guestId,
       });
-      if (ownerKeyRef.current !== ownerKey) {
-        void stopDriveSession(id, guestId).catch(() => console.warn('native_stale_session_stop_failed'));
+      if (!mounted.current || ownerKeyRef.current !== ownerKey) {
+        if (!resumed) void stopDriveSession(id, guestId).catch(() => console.warn('native_stale_session_stop_failed'));
         throw new Error(guideLanguage === 'ru' ? 'Аккаунт изменился. Запустите исследование ещё раз.' : 'Account changed. Please retry exploration.');
       }
+      if (storedOwner.current !== owner) {
+        dismissedTargets.current = new Set(saved?.dismissed);
+        pinRef.current = saved?.pin;
+      }
+      storedOwner.current = owner;
+      keepJourneyHistory.current = keepHistory;
+      setDismissedPoiIds([...dismissedTargets.current]);
+      updatePinnedTarget(pinRef.current);
+      pendingFinish.current = undefined;
       sessionOwnerRef.current = ownerKey;
       sessionGuestIdRef.current = guestId;
       activeSessionIdRef.current = id;
       ++requestRevisionRef.current;
       setSessionId(id);
-      setMovementMode('walking');
+      setMovementMode(mode ?? 'walking');
+      void checkpoint();
+      console.info(JSON.stringify({ event: 'native_drive_journey', outcome: resumed ? 'resumed' : saved ? 'replaced' : 'started', mode: mode ?? 'walking' }));
       setPlayback(undefined);
       activeMomentIdRef.current = null;
       conversationTurnRevisionRef.current += 1;
@@ -272,7 +317,7 @@ export function useDriveDiscoverySession(input: {
     } finally {
       startingRef.current = false;
     }
-  }, [autoplay, guestId, guideId, guideLanguage, identity, leadTimeMin, lengthSec, ownerKey, style, themes]);
+  }, [autoplay, checkpoint, guestId, guideId, guideLanguage, identity, leadTimeMin, lengthSec, ownerKey, style, themes]);
 
   const clearConversationPlayback = useCallback(async () => {
     pendingResumeRef.current = null;
@@ -291,15 +336,21 @@ export function useDriveDiscoverySession(input: {
       : 'Story audio could not play. Try again or skip this story.');
   }, [guideLanguage, notifyStoryFailure]);
 
-  const stopSession = useCallback(async () => {
+  const stopSession = useCallback(async (preserveJourney = false) => {
     const id = activeSessionIdRef.current;
     const ownerGuestId = sessionGuestIdRef.current;
     if (!id) return;
     activeSessionIdRef.current = null;
     pendingFinish.current = undefined;
-    dismissedTargets.current.clear();
+    if (!preserveJourney) {
+      storedOwner.current = undefined;
+      pinRef.current = undefined;
+      updatePinnedTarget(undefined);
+      void saveJourneyCheckpoint(SecureStore);
+      dismissedTargets.current.clear();
+      setDismissedPoiIds([]);
+    }
     storyAvailabilityCache.current.clear();
-    setDismissedPoiIds([]);
     dismissDiscoveryNotice();
     explicitSelectionRef.current.cancel();
     setExplicitTarget(undefined);
@@ -319,7 +370,7 @@ export function useDriveDiscoverySession(input: {
     realtimeVoiceRef.current = null;
     if (voice) await voice.dispose().catch(() => reportPlaybackError('voice_dispose_failed'));
     await clearConversationPlayback().catch(() => reportPlaybackError('audio_unload_failed'));
-    await stopDriveSession(id, ownerGuestId).catch(() => console.warn('native_session_stop_failed'));
+    if (!preserveJourney) await stopDriveSession(id, ownerGuestId).catch(() => console.warn('native_session_stop_failed'));
   }, [clearConversationPlayback, dismissDiscoveryNotice, dismissStoryNotice, reportPlaybackError]);
 
   useEffect(() => {
@@ -332,7 +383,8 @@ export function useDriveDiscoverySession(input: {
     if (dismissed.has(poiId)) return;
     dismissed.add(poiId);
     setDismissedPoiIds([...dismissed]);
-  }, []);
+    void checkpoint();
+  }, [checkpoint]);
 
   const loadStoryPlayback = useCallback(async (story: StoryPlaybackIdentity, audioUrl?: string, tellStartedAt?: number) => {
     if (activeSessionIdRef.current !== story.sessionId || activeMomentIdRef.current === story.momentId) return;
@@ -367,6 +419,7 @@ export function useDriveDiscoverySession(input: {
       }
       activeMomentIdRef.current = null;
       pendingFinish.current = { sessionId: story.sessionId, momentId: story.momentId, reason: 'skipped' };
+      void checkpoint();
       void flushFinish(story.sessionId)
         .catch(() => console.warn('failed_story_release_failed'));
     };
@@ -397,12 +450,13 @@ export function useDriveDiscoverySession(input: {
         explicitSelectionRef.current.markEnded();
         setExplicitTarget(current => current?.id === ended.poiId ? undefined : current);
         pendingFinish.current = { sessionId: ended.sessionId, momentId: ended.momentId, reason: 'ended' };
+        void checkpoint();
         void flushFinish(ended.sessionId)
           .catch(() => console.warn('completion_report_failed'));
       },
       onError: fail,
     });
-  }, [flushFinish, guestId, guideLanguage, notifyStoryFailure, reportPlaybackError, suppressAutomaticTarget]);
+  }, [checkpoint, flushFinish, guestId, guideLanguage, notifyStoryFailure, reportPlaybackError, suppressAutomaticTarget]);
 
   const tellPlaceNow = useCallback(async (place: { id: string; title: string; coordinate: { latitude: number; longitude: number } }, level: 'short' | 'long' = 'short', releaseOnFailure = false) => {
     const id = activeSessionIdRef.current;
@@ -521,7 +575,7 @@ export function useDriveDiscoverySession(input: {
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       void Location.getForegroundPermissionsAsync().then(permission => {
-        if (permission.status === 'granted') {
+        if (mounted.current && permission.status === 'granted') {
           setLocationSettingsRequired(false);
           setSessionError(null);
           void startSession();
@@ -536,7 +590,7 @@ export function useDriveDiscoverySession(input: {
     let disposed = false;
     let inFlight = false;
     const runPing = async () => {
-      if (inFlight || disposed || activeSessionIdRef.current !== sessionId) return;
+      if (inFlight || disposed || !canPollJourney(AppState.currentState, activeSessionIdRef.current, sessionId)) return;
       inFlight = true;
       const revision = requestRevisionRef.current;
       try {
@@ -553,7 +607,7 @@ export function useDriveDiscoverySession(input: {
         const availability = storyAvailabilityCache.current;
         const exclusions = [...new Set([...dismissed, ...availability.unavailableIds()])].slice(-128);
         await flushFinish(sessionId);
-        if (disposed || activeSessionIdRef.current !== sessionId) return;
+        if (disposed || !canPollJourney(AppState.currentState, activeSessionIdRef.current, sessionId)) return;
         const result = await pingDriveSession(sessionId, loc.coords.latitude, loc.coords.longitude,
           heading, speedKmh, loc.timestamp, accuracy, false, guestId, muted || !!activeMomentIdRef.current || explicitSelectionRef.current.holdsAutomaticNarration, exclusions);
         if (disposed || activeSessionIdRef.current !== sessionId) return;
@@ -568,7 +622,7 @@ export function useDriveDiscoverySession(input: {
         dismissDiscoveryNotice();
         if (result.mode) setMovementMode(result.mode);
         if (result.nextAction === 'PLAY' && result.poi && result.momentId &&
-            (revision !== requestRevisionRef.current || explicitSelectionRef.current.holdsAutomaticNarration ||
+            (AppState.currentState !== 'active' || revision !== requestRevisionRef.current || explicitSelectionRef.current.holdsAutomaticNarration ||
               activeMomentIdRef.current || dismissed.has(result.poi.place_id) || availability.unavailableIds().includes(result.poi.place_id))) {
           if (activeMomentIdRef.current !== result.momentId)
             void finishDriveStory(sessionId, 'skipped', guestId, result.momentId).catch(() => console.warn('dismissed_story_release_failed'));
@@ -588,8 +642,8 @@ export function useDriveDiscoverySession(input: {
       } catch (error) {
         if (!disposed && activeSessionIdRef.current === sessionId) {
           if (error instanceof ApiRequestError && error.status === 404) {
-            await stopSession();
-            setSessionError(guideLanguage === 'ru' ? 'Сессия завершилась. Запустите исследование снова.' : 'The session ended. Start exploration again.');
+            await checkpoint();
+            await stopSession(true);
             return;
           }
           console.warn(JSON.stringify({ event: 'native_discovery_ping_failed' }));
@@ -599,20 +653,34 @@ export function useDriveDiscoverySession(input: {
     };
     void runPing();
     pingIntervalRef.current = setInterval(runPing, config.pingIntervalSec * 1000);
-    return () => { disposed = true; clearDrivePingInterval(pingIntervalRef); };
-  }, [guestId, dismissDiscoveryNotice, notifyDiscoveryFailure, flushFinish, guideLanguage, loadStoryPlayback, muted, sessionId, stopSession, syncGuide]);
+    const lifecycle = AppState.addEventListener('change', state => {
+      console.info(JSON.stringify({ event: 'native_drive_app_state', state, hasStory: Boolean(activeMomentIdRef.current) }));
+      if (state === 'active') void runPing();
+      else {
+        void checkpoint();
+        const voice = realtimeVoiceRef.current;
+        realtimeVoiceRef.current = null;
+        if (voice) void voice.dispose().catch(() => console.warn('native_voice_dispose_failed'));
+      }
+    });
+    return () => { disposed = true; lifecycle.remove(); clearDrivePingInterval(pingIntervalRef); };
+  }, [checkpoint, guestId, dismissDiscoveryNotice, notifyDiscoveryFailure, flushFinish, guideLanguage, loadStoryPlayback, muted, sessionId, stopSession, syncGuide]);
 
-  useEffect(() => () => {
-    activeSessionIdRef.current = null;
-    explicitSelectionRef.current.cancel();
-    ++requestRevisionRef.current;
-    activeMomentIdRef.current = null;
-    clearDrivePingInterval(pingIntervalRef);
-    void realtimeVoiceRef.current?.dispose().catch(() => console.warn('native_voice_dispose_failed'));
-    realtimeVoiceRef.current = null;
-    void benchmarkNoiseSoundRef.current?.unloadAsync().catch(() => console.warn('native_noise_unload_failed'));
-    benchmarkNoiseSoundRef.current = null;
-    void clearConversationPlayback();
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeSessionIdRef.current = null;
+      explicitSelectionRef.current.cancel();
+      ++requestRevisionRef.current;
+      activeMomentIdRef.current = null;
+      clearDrivePingInterval(pingIntervalRef);
+      void realtimeVoiceRef.current?.dispose().catch(() => console.warn('native_voice_dispose_failed'));
+      realtimeVoiceRef.current = null;
+      void benchmarkNoiseSoundRef.current?.unloadAsync().catch(() => console.warn('native_noise_unload_failed'));
+      benchmarkNoiseSoundRef.current = null;
+      void clearConversationPlayback();
+    };
   }, [clearConversationPlayback]);
 
   const toggleTheme = (theme: string) => {
@@ -647,6 +715,7 @@ export function useDriveDiscoverySession(input: {
     setPlayback(undefined);
     setPlayingName(null);
     pendingFinish.current = { sessionId: id, momentId, reason: 'skipped' };
+    void checkpoint();
     await flushFinish(id).catch(() => console.warn('skip_report_failed'));
   };
 
@@ -753,11 +822,12 @@ export function useDriveDiscoverySession(input: {
   }, [guestId, sessionId]);
 
   const activateRealtimeVoice = useCallback(async (): Promise<boolean> => {
-    if (!sessionId || identity.status !== 'authenticated') {
-      setSessionError('Sign in to use realtime voice.');
-      return false;
-    }
+    const activationAllowed = () => Boolean(sessionId) && activeSessionIdRef.current === sessionId &&
+      canActivateInteractiveVoice({ benchmark: config.m4NativeBenchmarkEnabled,
+        foreground: AppState.currentState === 'active', mode: movementModeRef.current, authenticated: identity.status === 'authenticated' });
+    if (!sessionId || !activationAllowed()) return false;
     const compatibility = await checkApiCompatibility();
+    if (!activationAllowed()) return false;
     setApiCompatibilityStatus(compatibility.compatible ? 'compatible' : 'incompatible');
     if (!compatibility.compatible) {
       setSessionError(compatibility.reachable
@@ -780,6 +850,7 @@ export function useDriveDiscoverySession(input: {
         const benchmarkProvider = config.m4NativeBenchmarkEnabled
           ? realtimeBenchmarkProvider ?? undefined
           : undefined;
+        if (!activationAllowed()) return false;
         const transport = createNativeRealtimeVoiceTransport(benchmarkProvider);
         if (benchmarkProvider) {
           const [benchmark, nativeBenchmark] = await Promise.all([
@@ -801,6 +872,7 @@ export function useDriveDiscoverySession(input: {
           });
           setRealtimeBenchmarkExportStatus(`${benchmarkProvider} ${realtimeBenchmarkScenario} run ${repetition} recording`);
         }
+        if (!activationAllowed()) return false;
         realtimeVoiceRef.current = new RealtimeVoiceClientSession({
           sessionId,
           transport,
@@ -861,7 +933,9 @@ export function useDriveDiscoverySession(input: {
         setRealtimeBenchmarkExportStatus(`${realtimeBenchmarkProvider} ${realtimeBenchmarkScenario} run ${repetition} recording`);
       }
     }
-    const activated = await realtimeVoiceRef.current.activate();
+    const voice = realtimeVoiceRef.current;
+    if (!voice || !activationAllowed()) return false;
+    const activated = await voice.activate();
     if (!activated && config.m4NativeBenchmarkEnabled) {
       realtimeBenchmarkRecorderRef.current?.finishTrial({ notes: 'activation_failed_fail_closed' });
       setRealtimeBenchmarkExportStatus('Activation failed; closed attempt recorded');
@@ -878,6 +952,11 @@ export function useDriveDiscoverySession(input: {
       if (trial) setRealtimeBenchmarkExportStatus(`${trial.provider} ${trial.scenario} run ${trial.repetition} saved in memory`);
     }
   }, []);
+
+  useEffect(() => {
+    if (movementMode === 'walking' || !realtimeVoiceRef.current) return;
+    void closeRealtimeVoiceSession();
+  }, [closeRealtimeVoiceSession, movementMode]);
 
   const selectRealtimeBenchmarkProvider = useCallback(async (provider: NativeBenchmarkProvider) => {
     const voice = realtimeVoiceRef.current;
@@ -997,6 +1076,7 @@ export function useDriveDiscoverySession(input: {
   });
 
   return {
+    pinnedTarget, setPinnedTarget,
     driveDiscoveryOn,
     sessionId,
     sessionError,

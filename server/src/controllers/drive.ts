@@ -1,6 +1,6 @@
 import { cachedStoryEvidenceHint, storyEvidenceRevision } from '../services/discoveryKnowledge';
 import { preparedAudioHint, storyPreparationEnabledFor } from '../services/storyPreparation';
-import { discoveryConfig } from '../config';
+import { discoveryConfig, poi } from '../config';
 import type { StoryFinishReason } from '@heycity/shared';
 import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth';
@@ -9,6 +9,7 @@ import {
   createSession,
   finishActiveStory,
   getSession,
+  resumeDriveJourney,
   stopSession,
   pingSession,
   DriveSessionParams,
@@ -32,6 +33,17 @@ export async function startSession(req: AuthRequest, res: Response): Promise<voi
   }
 
   const body = req.body || {};
+  if (typeof body.resumeSessionId === 'string' && /^drive_\d+_[a-z0-9]+$/.test(body.resumeSessionId)) {
+    const pending = body.pendingFinish;
+    const recovered = await resumeDriveJourney(body.resumeSessionId, req.user.userId,
+      typeof pending?.momentId === 'string' && (pending.reason === 'ended' || pending.reason === 'skipped')
+        ? { momentId: pending.momentId, reason: pending.reason } : undefined);
+    if (recovered) {
+      console.info(JSON.stringify({ event: 'drive_journey_resumed', mode: recovered.params.mode }));
+      res.json({ sessionId: recovered.id, mode: recovered.params.mode, resumed: true });
+      return;
+    }
+  }
   const guide = await getGuide(String(body.voiceId ?? user?.driveDiscovery.voiceId ?? 'dana'));
   if (body.voiceId && !guide?.active && !['default', 'ru-m', 'en-f', 'en-m'].includes(body.voiceId)) {
     res.status(400).json({ error: 'Guide is unavailable. Select another guide.' }); return;
@@ -54,9 +66,14 @@ export async function startSession(req: AuthRequest, res: Response): Promise<voi
   };
 
   const session = createSession(req.user.userId, params);
-  if (user?.historyEnabled) session.journeyState.hydrateRecentHistory(await getRecentJourneyHistory(user.id));
+  if (user?.historyEnabled) {
+    const history = await getRecentJourneyHistory(user.id);
+    session.journeyState.hydrateRecentHistory(history);
+    const cutoff = Date.now() - poi.repeatCooldownHours * 60 * 60 * 1000;
+    session.spokenProviderIds = new Set(history.filter(item => Date.parse(item.at) >= cutoff).map(item => item.entityId));
+  }
   await recordUsage({ userId: req.user.userId, category: 'product', operation: 'session_started' });
-  res.json({ sessionId: session.id });
+  res.json({ sessionId: session.id, mode: session.params.mode, resumed: false });
 }
 
 export async function stopSessionHandler(req: AuthRequest, res: Response): Promise<void> {

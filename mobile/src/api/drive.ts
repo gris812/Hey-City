@@ -25,7 +25,9 @@ export async function startDriveSession(params: {
   language?: string;
   autoplay?: boolean;
   guestId?: string;
-}): Promise<{ sessionId: string }> {
+  resumeSessionId?: string;
+  pendingFinish?: { momentId: string; reason: 'ended' | 'skipped' };
+}): Promise<{ sessionId: string; mode?: 'walking' | 'vehicle'; resumed?: boolean }> {
   const { guideId, guestId, ...body } = params;
   return apiFetch('/drive/session/start', {
     method: 'POST',
