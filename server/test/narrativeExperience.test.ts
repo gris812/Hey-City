@@ -11,7 +11,8 @@ import corpus from '../../evaluation/golden/narrative-v2.json';
 
 import { prepareNarrative } from '../src/services/narrativePlan';
 import { resolveStoryDiscoveries } from '../src/services/storyDiscoveries';
-import { benchmarkCandidate } from './narrativeBenchmark';
+import { reviewedPlaceEvidence } from '../src/services/reviewedPlaceEvidence';
+import { fieldEntities, benchmarkCandidate } from './narrativeBenchmark';
 
 function cityDepth() {
   // Synthetic evidence and model text test contracts only. They are never shipped as verified facts.
@@ -57,6 +58,29 @@ function cityDepth() {
 
 async function run() {
   cityDepth();
+  const blade = reviewedPlaceEvidence(fieldEntities()[5].candidate)!;
+  assert.equal(blade.items.length, 4);
+  assert(blade.items.some(item => item.claim.includes('David B. Dahlquist')));
+  const museum = fieldEntities()[0].candidate;
+  const reviewed = reviewedPlaceEvidence(museum)!;
+  assert(!reviewedPlaceEvidence({...museum, latitude: museum.latitude + 1}));
+  assert(!reviewedPlaceEvidence({...museum, providerId: 'same-name-neighbor'}));
+  const generic = normalizeEvidence({id: museum.providerId, name: museum.name, category: 'museum'},
+    'The institution relies on donations and grants. This museum is located near an interstate exit.', 'fixture');
+  for (const guideId of ['arthur', 'dana']) {
+    const input = { poiId: museum.providerId, placeName: museum.name, mode: 'vehicle' as const,
+      guideId, themeTags: ['mixed'], targetDurationSec: 30 };
+    const evidence = {...reviewed, items: [...generic.items, ...reviewed.items]};
+    const {plan} = prepareNarrative(input, evidence, {level: 'short', language: 'en'});
+    const claims = plan.evidenceRefs.map(id => evidence.items.find(item => item.id === id)!.claim);
+    assert.match(claims[0], /two M38 Jeeps.*Amerika/);
+    assert.match(evidence.items.find(item => item.id === plan.evidenceRefs[0])!.sourceUrl!, /1011now/);
+    assert.match(claims.slice(0, 4).join(' '), /tractor shortages/);
+    assert.match(claims.slice(0, 4).join(' '), /Veterans Day/);
+    assert(!/donations|exit/.test(claims.join(' ')));
+    assert.match(claims.join(' '), /1986/);
+    assert.equal(plan.targetDurationSec, 30);
+  }
   const calls: GenerativeTaskRequest[] = [];
   const provider: GenerativeProvider = { id: 'quality', supports: () => true, generate: async request => {
     calls.push(request); return { text: 'The current building opened as a Custom House, long after the inauguration at this site.', providerId: 'quality', model: 'fixture' };

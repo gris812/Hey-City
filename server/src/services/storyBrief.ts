@@ -3,7 +3,7 @@ import { narrativeV2 } from '../config';
 import { NARRATIVE_FORBIDDEN_PATTERNS, narrativeAngle, narrativeBeatKinds, narrativeBeatObjective } from '../policies/narrativeQualityPolicy';
 import { EvidenceBundle, InsufficientEvidenceError, selectedEvidenceItems, specificCallbackTopics, storyAvailability, verifiedItems } from './evidence';
 import { GuidePolicy } from './guidePolicy';
-import { isCityNarrativeCategory, selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
+import { isCityNarrativeCategory, prioritizeClaims, selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
 import type { JourneyContext, JourneyCallback } from './journeyContext';
 
 export interface StoryContinuationState {
@@ -56,7 +56,7 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
   const preferredItems = selectedEvidenceItems(evidence, policy.id, options.level, Boolean(continuation), prior?.selectedEvidenceRefs);
   const depth = continuation ? undefined : selectNarrativeDepth(evidence.category, items.filter(item => !used.has(item.id)));
   const unusedItems = (used.size && !continuation && options.level !== 'auto'
-    ? verifiedItems(evidence).filter(item => !used.has(item.id)).slice(0, options.level === 'short' ? 2 : undefined)
+    ? prioritizeClaims(items).filter(item => !used.has(item.id)).slice(0, options.level === 'short' ? 2 : undefined)
     : preferredItems.filter(item => !used.has(item.id)));
   // An explicit user choice may replay an already-heard story; automatic narration may not.
   // A continuation always uses M1's strictly unused short-segment evidence selection.
@@ -64,13 +64,14 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
     unusedItems.length >= narrativeV2.shortMinClaims ? unusedItems :
       options.level === 'auto' ? [] : preferredItems);
   if (selectedItems.length < (continuation ? narrativeV2.continuationMinClaims : narrativeV2.shortMinClaims)) throw new InsufficientEvidenceError();
+  const angle = narrativeAngle({ continuation: Boolean(continuation), city, category: evidence.category, guideId: policy.id, themeTags: input.themeTags });
   return {
     subject: { id: input.poiId, name: input.placeName, category: evidence.category },
     moment: depth ? { ...moment, delivery: 'deep_story' } : moment, level: options.level,
     ...(depth ? { depth: { scale: depth.scale, themes: depth.themes } } : {}),
-    narrativeAngle: narrativeAngle({ continuation: Boolean(continuation), city, category: evidence.category, guideId: policy.id, themeTags: input.themeTags }),
+    narrativeAngle: depth ? angle + '. Build around the first evidence reference and connect it to the next supporting details.' : angle,
     beats: kinds.map(kind => ({ kind, objective: depth && (kind === 'reveal' || kind === 'context')
-      ? 'Develop the central angle across complementary supported dimensions, connected by spoken transitions.'
+      ? 'Connect complementary details through the strongest supported fact. Close on a concrete consequence for the place.'
       : narrativeBeatObjective(kind, options.level) })),
     evidence: { ...evidence, items }, selectedEvidenceRefs: selectedItems.map(item => item.id), continuation,
     ...(journey ? { journey: {

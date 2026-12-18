@@ -13,11 +13,12 @@ import {
   storyAvailability,
   verifiedItems,
 } from './evidence';
-import { cityContextExcerpt, knowledgePolicy } from '../policies/knowledgePolicy';
+import { contextExcerpt, knowledgePolicy } from '../policies/knowledgePolicy';
 import {
   KnowledgeResearchAdapter,
   ResolvedKnowledgeEntity,
   RoutedKnowledgeResearch,
+  officialParagraphs,
   officialSourceUrl,
   sourceText,
 } from './knowledgeSources';
@@ -29,6 +30,7 @@ export type KnowledgeAttempt = {
   latencyMs: number;
 };
 export interface KnowledgeResult {
+  requestCount?: number;
   evidence: EvidenceBundle | null;
   attempts: KnowledgeAttempt[];
   entity?: ResolvedKnowledgeEntity;
@@ -143,12 +145,13 @@ export async function warmDiscoveryKnowledge(candidate: DiscoveryCandidate) {
 
 export async function retrieveDiscoveryKnowledge(candidate: DiscoveryCandidate, allowWarmShort = false): Promise<KnowledgeResult> {
   const reviewed = reviewedRelationshipEvidence(candidate) ?? reviewedPlaceEvidence(candidate);
-  if (reviewed) return { evidence: reviewed, definitive: true, checkedAt: Date.now(), attempts: [{ level: 'L1', status: 'matched', latencyMs: 0 }] };
+  if (reviewed) return { evidence: reviewed, requestCount: 0, definitive: true, checkedAt: Date.now(), attempts: [{ level: 'L1', status: 'matched', latencyMs: 0 }] };
   const key = knowledgeKey(candidate);
   const cached = await cacheGet<KnowledgeResult>(key);
   if (cached)
-    return cached.attempts.some(attempt => attempt.status === 'error') ? cached : {
+    return cached.attempts.some(attempt => attempt.status === 'error') ? { ...cached, requestCount: 0 } : {
       ...cached,
+      requestCount: 0,
       attempts: [
         {
           level: 'L1',
@@ -192,17 +195,25 @@ async function acquire(
   const attempts: KnowledgeAttempt[] = [];
   const signal = AbortSignal.timeout(knowledgePolicy.overallTimeoutMs);
   let requests = 0;
-  const get = async (url: URL): Promise<Response> => {
-    if (++requests > knowledgePolicy.maxRequests)
+  const get = async (url: URL, reviewedRedirect = false): Promise<Response> => {
+    if (requests >= knowledgePolicy.maxRequests)
       throw new Error('knowledge_request_budget');
+    requests++;
     const response = await fetch(url, {
-      redirect: 'error',
+      redirect: reviewedRedirect ? 'manual' : 'error',
       signal: AbortSignal.any([
         signal,
         AbortSignal.timeout(aheadDiscovery.knowledgeTimeoutMs),
       ]),
       headers: { 'User-Agent': 'HeyCity/0.1 (https://heycity.stolbergco.com)' },
     });
+    if (reviewedRedirect && [301, 302, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      const next = location && officialSourceUrl(new URL(location, url).href);
+      if (!next || next.origin !== url.origin) throw new Error('knowledge_untrusted_redirect');
+      return get(next); // One same-origin hop, charged to the existing request budget.
+    }
     if (!response.ok) throw new Error('knowledge_provider_unavailable');
     return response;
   };
@@ -269,13 +280,23 @@ async function acquire(
     Number.isFinite(lon) &&
     distanceMeters(candidate.latitude, candidate.longitude, lat, lon) <= radius;
   const city = isCityNarrativeCategory(candidate.targetType);
-  let extendedCityArticle = false;
+  const expanded = city || (!warm && knowledgePolicy.sectionCategories.has(candidate.targetType));
+  let extendedArticle = false;
   let ambiguous = false;
   const inspectPages = (data: { query?: { pages?: Record<string, Page> } }, extended = false) => {
     const pages = Object.values(data.query?.pages ?? {});
-    ambiguous ||= pages.filter(page => page.pageid && page.coordinates?.some(coord => matchesCoordinates(coord.lat, coord.lon)) &&
-      knowledgeNameMatches(candidate.name, page.title ?? '')).length > 1;
-    for (const page of pages) {
+    // A similarly named county, school or river must not outrank an exact locality.
+    // A structured ID, once resolved, remains authoritative for later section fetches.
+    const matches = pages.filter(page => page.pageid && page.pageprops?.disambiguation === undefined &&
+      page.coordinates?.some(coord => matchesCoordinates(coord.lat, coord.lon)) &&
+      knowledgeNameMatches(candidate.name, page.title ?? ''));
+    const baseName = (name: string) => name.split(',')[0].trim().toLowerCase();
+    const exact = matches.filter(page => baseName(page.title ?? '') === baseName(candidate.name));
+    if (!entity && (exact.length ? exact : matches).length > 1) {
+      ambiguous = true;
+      return;
+    }
+    for (const page of !entity && exact.length ? exact : pages) {
       const coord = page.coordinates?.[0];
       const structuredBinding =
         entity?.wikidataId &&
@@ -283,6 +304,7 @@ async function acquire(
       if (
         !page.pageid ||
         page.pageprops?.disambiguation !== undefined ||
+        (entity?.wikidataId && page.pageprops?.wikibase_item && !structuredBinding) ||
         (!structuredBinding &&
           (!coord ||
             !matchesCoordinates(coord.lat, coord.lon) ||
@@ -291,19 +313,20 @@ async function acquire(
         (entity?.pageId && entity.pageId !== page.pageid)
       )
         continue;
+      ambiguous = false;
       entity = {
         ...entity,
         name: page.title ?? candidate.name,
         pageId: page.pageid,
         wikidataId: page.pageprops?.wikibase_item,
       };
-      extendedCityArticle ||= city && extended;
+      extendedArticle ||= expanded && extended;
       if (
         page.extract &&
         page.extract.length >= aheadDiscovery.knowledgeMinChars
       )
         absorb(
-          city ? cityContextExcerpt(page.extract) : page.extract,
+          expanded && extended ? contextExcerpt(page.extract, city) : page.extract,
           'wikipedia',
           `https://en.wikipedia.org/?curid=${page.pageid}`,
         );
@@ -317,7 +340,7 @@ async function acquire(
       format: 'json',
       redirects: '1',
       prop: 'extracts|coordinates|pageprops',
-      ...(city && (params.titles || params.pageids)
+      ...(expanded && (params.titles || params.pageids)
         ? { exsectionformat: 'wiki' }
         : { exintro: '1' }),
       explaintext: '1',
@@ -381,20 +404,23 @@ async function acquire(
           action: 'wbgetentities',
           format: 'json',
           ids: ids.join('|'),
-          props: 'labels|claims|sitelinks',
+          props: 'labels|aliases|claims|sitelinks',
           languages: 'en',
         }).toString();
         const details = await json(detailUrl);
-        for (const id of ids) {
+        const matches = ids.filter((id: string) => {
+          const item = details.entities?.[id];
+          const label = item?.labels?.en?.value;
+          const coord = item?.claims?.P625?.[0]?.mainsnak?.datavalue?.value;
+          const alias = !city && words(candidate.name).size >= 2 &&
+            item?.aliases?.en?.some((a: {value: string}) => a.value.trim().toLowerCase() === candidate.name.trim().toLowerCase());
+          return label && coord && matchesCoordinates(coord.latitude, coord.longitude) &&
+            (knowledgeNameMatches(candidate.name, label) || alias);
+        });
+        ambiguous ||= matches.length > 1;
+        for (const id of matches.length === 1 ? matches : []) {
           const item = details.entities?.[id];
           const name = item?.labels?.en?.value ?? '';
-          const coord = item?.claims?.P625?.[0]?.mainsnak?.datavalue?.value;
-          if (
-            !coord ||
-            !knowledgeNameMatches(candidate.name, name) ||
-            !matchesCoordinates(coord.latitude, coord.longitude)
-          )
-            continue;
           entity = {
             name,
             wikidataId: id,
@@ -410,7 +436,7 @@ async function acquire(
       l2Error = true;
     }
   }
-  if (city && entity?.pageId && !extendedCityArticle && requests < knowledgePolicy.maxRequests && !signal.aborted) {
+  if (expanded && entity?.pageId && !extendedArticle && requests < knowledgePolicy.maxRequests && !signal.aborted) {
     try { inspectPages(await json(wiki({ pageids: String(entity.pageId) })), true); }
     catch { l2Error = true; }
   }
@@ -439,16 +465,15 @@ async function acquire(
       for (const claim of claims.slice(0, 1)) {
         const url = officialSourceUrl(claim.mainsnak?.datavalue?.value);
         if (!url) continue;
-        const html = await read(await get(url));
-        const paragraphs = (html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [])
-          .map(sourceText)
-          .filter((text) =>
-            [...words(candidate.name.split(',')[0])].every((word) =>
-              words(text).has(word),
-            ),
-          );
+        const response = await get(url, true);
+        const html = await read(response);
+        const identity = [...words(candidate.name.split(',')[0])];
+        const paragraphs = officialParagraphs(html, candidate.name).filter(text => {
+          const tokens = words(text);
+          return identity.length > 0 && identity.every(word => tokens.has(word));
+        });
         if (paragraphs.length)
-          absorb(paragraphs.slice(0, 3).join(' '), 'official', url.toString());
+          absorb(paragraphs.slice(0, 3).join(' '), 'official', response.url || url.toString());
       }
       attempts.push({
         level: 'L3',
@@ -508,7 +533,7 @@ async function acquire(
       }
     } else attempts.push({ level: 'L4', status: 'disabled', latencyMs: 0 });
   }
-  const finalEvidence: EvidenceBundle | null = evidence;
+  const finalEvidence = ambiguous ? null : (evidence as EvidenceBundle | null);
   const candidateWords = words(candidate.name.split(',')[0]);
   const entityWords = words(entity?.name.split(/[,()]/)[0] ?? '');
   const exactName = candidateWords.size > 0 && candidateWords.size === entityWords.size &&
@@ -529,9 +554,13 @@ async function acquire(
       sourceSha: process.env.GIT_SHA ?? 'unknown',
       attempts,
       requestCount: requests,
+      poiId: candidate.providerId,
+      targetType: candidate.targetType,
+      acceptedCount: finalEvidence ? verifiedItems(finalEvidence).length : 0,
+      candidateClaimCount: finalEvidence?.items.length ?? 0,
     },
   }).catch(() => console.warn('knowledge_telemetry_unavailable'));
-  return { evidence: finalEvidence, attempts, entity, definitive, checkedAt };
+  return { evidence: finalEvidence, attempts, entity, definitive, checkedAt, requestCount: requests };
 }
 
 export async function discoveryStorySeed(

@@ -343,7 +343,7 @@ export const narration = {
 };
 
 export const narrativeV2 = {
-  promptVersion: 'narrative-v2-m1.2',
+  promptVersion: 'narrative-v2-m1.3',
   policyVersion: 'guide-policy-m1.1',
   evidenceVersion: 'evidence-m1.1',
   minConfidence: num('NARRATIVE_MIN_CONFIDENCE', 0.7),

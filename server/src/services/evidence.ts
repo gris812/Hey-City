@@ -1,3 +1,4 @@
+import { prioritizeClaims, significance } from '../policies/narrativeDepthPolicy';
 import { createHash } from 'node:crypto';
 import type { NarrativeAttribution, StoryAvailability } from '@heycity/shared';
 import { narrativeV2 } from '../config';
@@ -36,6 +37,7 @@ function segmentClaims(text: string): string[] {
   const dot = '\uE000';
   const protectedText = text
     .replace(/\b(?:[A-ZА-ЯЁ]\.){2,}/g, value => value.replaceAll('.', dot))
+    .replace(/\b([A-Z][a-z]+ [A-Z])\.(?= [A-Z][a-z]+)/g, '$1' + dot)
     .replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|St|No|vs)\./gi, value => value.replace('.', dot));
   return protectedText.split(/(?<=[.!?])\s+(?=[A-ZА-ЯЁ])/u)
     .map(sentence => sentence.replaceAll(dot, '.').trim()).filter(Boolean);
@@ -65,9 +67,9 @@ export function publicAttribution(bundle: EvidenceBundle): NarrativeAttribution 
 }
 
 export function selectedEvidenceItems(bundle: EvidenceBundle, guideId: string, level: 'short' | 'long' | 'auto', continuing = false, previousRefs?: string[]): EvidenceItem[] {
-  const items = verifiedItems(bundle);
+  const items = prioritizeClaims(verifiedItems(bundle));
   const canonicalGuide = guideId === 'artur' ? 'arthur' : guideId;
-  const shortItems = items.length <= 2 ? items : canonicalGuide === 'arthur' ? [items[0], items[2]] : items.slice(0, 2);
+  const shortItems = items.length <= 2 ? items : canonicalGuide === 'arthur' && significance(items[1]) < 2 ? [items[0], items[2]] : items.slice(0, 2);
   if (level === 'short') return shortItems;
   if (level === 'long' && continuing) return items.filter(item => previousRefs ? !previousRefs.includes(item.id) : !shortItems.some(short => short.id === item.id));
   return items;

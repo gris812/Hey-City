@@ -58,6 +58,24 @@ export function benchmarkCandidate(
     isAhead: false,
   };
 }
+// Field subjects only. Fixture IDs deliberately carry no provider identity.
+export function fieldEntities(): BenchmarkEntity[] {
+  return [
+    benchmarkCandidate('ChIJoXUJf9qanocRjtlwds8HmXI', 'Heartland Museum of Military Vehicles', 'cultural_landmark', 40.742835, -99.736931),
+    benchmarkCandidate('ChIJV0sFXt3Qb4cRe0U5akYkycE', 'Kimball, NE 69145, USA', 'city', 41.235659, -103.662983),
+    benchmarkCandidate('ChIJC2k5k_kidocRy3ruabPvG-E', 'North Platte, NE 69101, USA', 'city', 41.140276, -100.760145),
+    benchmarkCandidate('ChIJ59Xo7BAwnIgRjVbFvSYkmz8', 'INFINITY Science Center', 'museum', 30.319, -89.607),
+    benchmarkCandidate('fixture-atlanta', 'Atlanta, Georgia', 'city', 33.749, -84.388),
+    benchmarkCandidate('ChIJTbv2w1-T7IcRtaqTyw4H0NI', 'Siemens B45 Integra Turbine Blade', 'historical_landmark', 41.49743, -94.572712),
+    benchmarkCandidate('fixture-uri', 'University of Rhode Island', 'university', 41.486, -71.53),
+    benchmarkCandidate('fixture-arabia', 'Arabia Mountain National Heritage Area', 'cultural_landmark', 33.672, -84.115),
+    benchmarkCandidate('ChIJVVVVQejQb4cRBJqGm9E8lXA', 'Kimball City Park', 'park', 41.2335488, -103.6612359),
+    benchmarkCandidate('ChIJgwF9b_EjdocRKX1TU3syUgs', 'Fort Cody', 'historical_landmark', 41.1136305, -100.76238649999999),
+    benchmarkCandidate('ChIJc5OEBAIjdocRYktrDwk8XQQ', '20th Century Veterans Memorial', 'cultural_landmark', 41.1079435, -100.7629303),
+    benchmarkCandidate('ChIJa_cPb48idocRFPjf6L9RzVo', 'Iron Horse Park', 'park', 41.1076042, -100.7624213),
+  ].map(candidate => ({ candidate, group: 'regression' }));
+}
+
 /** Versioned public entity frame, region/type/evidence-coverage strata; never used by Discovery. */
 export function randomEntities(seed: number, count = 10): BenchmarkEntity[] {
   const random = seededRandom(seed);
