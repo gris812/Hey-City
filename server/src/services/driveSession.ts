@@ -123,15 +123,21 @@ export function createSession(userId: string, params: DriveSessionParams): Drive
   return session;
 }
 
-export function updateSessionMode(session: DriveSession, speedKmh: number, observedAt?: number): DiscoveryMode {
+export function updateSessionMode(session: DriveSession, speedKmh: number, observedAt?: number, accuracyMeters?: number): DiscoveryMode {
   const currentMode = session.params.mode ?? 'vehicle';
   if (!session.params.autoMode) return currentMode;
   if (observedAt !== undefined) {
     // Cached/out-of-order fixes are not a second confirmation sample.
     if (session.lastModeObservationAt !== undefined && observedAt <= session.lastModeObservationAt) return currentMode;
+    if (session.lastModeObservationAt !== undefined &&
+        observedAt - session.lastModeObservationAt > discoveryConfig.gpsStaleSeconds * 1000) {
+      session.pendingMode = undefined;
+      session.pendingModeSamples = 0;
+    }
     session.lastModeObservationAt = observedAt;
   }
-  if (!Number.isFinite(speedKmh) || speedKmh < 0) {
+  if (!Number.isFinite(speedKmh) || speedKmh < 0 || (accuracyMeters !== undefined &&
+      (!Number.isFinite(accuracyMeters) || accuracyMeters < 0 || accuracyMeters > discoverySettings.minGpsAccuracyMeters))) {
     session.pendingMode = undefined;
     session.pendingModeSamples = 0;
     return currentMode;
@@ -280,7 +286,7 @@ export async function pingSession(
 
   const selectionRevision = session.selectionRevision;
   const now = timestamp || Date.now();
-  const activeMode = updateSessionMode(session, speedKmh, now);
+  const activeMode = updateSessionMode(session, speedKmh, now, accuracyMeters);
   const movement = createMovementContext({
     latitude: lat,
     longitude: lng,

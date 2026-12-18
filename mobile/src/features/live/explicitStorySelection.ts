@@ -22,7 +22,8 @@ export type SelectionDependencies = {
 /** Local request supersession only. The session's server JourneyState owns narrative decisions. */
 export class ExplicitStorySelection {
   private sequence = 0;
-  private current?: { key: string; abort: AbortController; state: 'pending' | 'delivered' | 'error'; released?: boolean; requestId?: string; result?: SelectedStoryResult };
+  private current?: { key: string; poiId: string; abort: AbortController; state: 'pending' | 'delivered' | 'error'; released?: boolean; requestId?: string; result?: SelectedStoryResult };
+  get retryablePoiId(): string | undefined { return this.current?.state === 'error' ? this.current.poiId : undefined; }
   get isPreparing(): boolean { return this.current?.state === 'pending'; }
   get holdsAutomaticNarration(): boolean {
     return this.current !== undefined && !this.current.released;
@@ -33,7 +34,7 @@ export class ExplicitStorySelection {
     const prior = this.current?.key === key ? this.current : undefined;
     if (prior && prior.state !== 'error') return;
     this.cancel();
-    const current = { key, abort: new AbortController(), state: 'pending' as const,
+    const current = { key, poiId: choice.poiId, abort: new AbortController(), state: 'pending' as const,
       requestId: prior?.requestId ?? `native-${Date.now()}-${++this.sequence}`, result: prior?.result };
     this.current = current;
     deps.preparing(choice);
@@ -55,6 +56,7 @@ export class ExplicitStorySelection {
     } catch (error) {
       if (this.current !== current) return;
       this.current.state = 'error';
+      this.releaseFailedOwnership();
       this.current.result = undefined;
       if (stage === 'request' && deps.newRequestForError?.(error)) this.current.requestId = undefined;
       deps.failed(choice, error, stage);

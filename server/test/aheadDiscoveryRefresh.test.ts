@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { getAheadDiscoveryConfig } from '../src/config';
-import { evaluateAheadDiscovery } from '../src/services/aheadDiscovery';
+import { evaluateAheadDiscovery, sessionDiscoveryCandidate } from '../src/services/aheadDiscovery';
 import type { DiscoveryDataProvider, SearchAheadInput } from '../src/services/aheadDiscoveryTypes';
 import type { MovementContext } from '@heycity/shared';
 
@@ -124,6 +124,30 @@ async function run() {
     nowMs: Date.parse('2026-07-25T12:00:20.000Z'),
   });
   assert.equal(emptyProvider.calls, 1, 'empty results do not create a paid refresh loop');
+
+  for (const [index, fallback] of [createEmptyProvider(), createFailingProvider()].entries()) {
+    const sessionId = 'casey-' + index;
+    const names = ['Siemens B45 Integra Turbine Blade', 'Casey Small Park', 'Casey-Small Park', 'Casey Ball Diamond'];
+    const places: DiscoveryDataProvider = { name: 'google', async searchAhead() {
+      return names.map((name, index) => ({ providerId: name, name, provider: 'google' as const,
+        targetType: index ? 'park' as const : 'cultural_landmark' as const,
+        latitude: movement.latitude + 0.004 * (index + 1), longitude: movement.longitude, providerTypes: ['park'] }));
+    }};
+    const tick = (provider: DiscoveryDataProvider, delta: number) => {
+      const nowMs = Date.parse(movement.timestamp) + delta;
+      return evaluateAheadDiscovery({sessionId, provider, forceRefresh: true, nowMs,
+        movement: {...movement, timestamp: new Date(nowMs).toISOString()} });
+    };
+    await tick(places, 0);
+    for (const ms of [1000, 120000]) {
+      const result = await tick(fallback, ms);
+      assert.deepEqual(result.nearbyCandidates?.map(x => x.providerId), names);
+      assert.equal(result.topCandidates.length, 0);
+      assert.equal(sessionDiscoveryCandidate(sessionId, names[2])?.name, names[2]);
+    }
+    assert.deepEqual((await tick(fallback, 182000)).nearbyCandidates, []);
+    assert.equal(sessionDiscoveryCandidate(sessionId, names[2]), undefined);
+  }
 
   const failingProvider = createFailingProvider();
   await evaluateAheadDiscovery({

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { StoryAvailabilityCache } from '../src/features/live/storyAvailabilityCache';
-import { canOpenDriveDetails, driveCategory, drivePlace, drivePlaceAction, driveStory, isDriveMapSelectionRelevant, needsCompactDriveType, shouldUseDrivePresentation } from '../src/presentation/driveView';
+import { nearbyPresentation, canOpenDriveDetails, driveCategory, drivePlace, drivePlaceAction, driveStory, isDriveMapSelectionRelevant, needsCompactDriveType, shouldUseDrivePresentation } from '../src/presentation/driveView';
 import { explorePlaybackTarget, type StoryPlaybackIdentity } from '../src/presentation/livePresentation';
 import { selectionFailurePresentation, ExplicitStorySelection, type StoryChoice, type SelectionDependencies } from '../src/features/live/explicitStorySelection';
 import { readPreferences, persistPreferences } from '../src/context/preferenceStorage';
@@ -26,6 +26,37 @@ async function selections() {
     selected: async (selected, response) => { log.push(`play-${response.poiId}`); assert.equal(selected.poiId, response.poiId); },
     failed: selected => { log.push(`failed-${selected.poiId}`); },
   };
+  const nearby = ['Siemens B45', 'Casey Small Park', 'Casey-Small Park', 'Casey Ball Diamond'].map(id => ({id}));
+  const cache = new StoryAvailabilityCache();
+  await controller.select(choice(nearby[0].id), {...deps,
+    request: async () => { throw new Error('transient'); },
+    failed: selected => {
+      cache.suppressForEncounter(selected.poiId);
+      cache.record(selected.poiId, 'short', 'temporary_failure', 120000);
+    },
+  });
+  assert(!controller.holdsAutomaticNarration);
+  assert.equal(cache.state(nearby[0].id), 'temporary_failure');
+  for (const vehicle of [false, true, false, true]) {
+    const view = nearbyPresentation(nearby, vehicle, false);
+    assert.equal(view.count, 4);
+    assert.deepEqual(view.list, vehicle ? [] : nearby);
+    assert.deepEqual(nearbyPresentation(nearby, vehicle, true, nearby[0].id).list, nearby.slice(1));
+  }
+  const pins = nearby.map((item, index) => ({...item, coordinate: {latitude: 41.49 + index / 100, longitude: -94.57}}));
+  assert.deepEqual(markersInViewport(pins, {latitude: 41.5, longitude: -94.57, latitudeDelta: 0.1, longitudeDelta: 0.1})
+    .map(pin => pin.id), nearby.map(place => place.id));
+  assert.equal(controller.retryablePoiId, nearby[0].id);
+  cache.expire(Date.now() + 130000);
+  cache.observeCandidates([]);
+  cache.observeCandidates(nearby.map(item => item.id));
+  assert.deepEqual(cache.unavailableIds(), [nearby[0].id]);
+  assert.equal(cache.state(nearby[0].id), 'unknown', 'manual retry remains possible');
+  cache.observeCandidates(nearby.slice(1).map(item => item.id));
+  assert.deepEqual(cache.unavailableIds(), []);
+  await controller.select(choice(nearby[1].id), {...deps, request: async selected => result(selected.poiId)});
+  assert.ok(log.includes('play-Casey Small Park'));
+  controller.cancel();
   const first = controller.select(choice('B'), deps);
   await flush();
   await controller.select(choice('B'), deps);
@@ -57,7 +88,7 @@ async function selections() {
     request: async () => { throw new Error('422'); },
     failed: (_selected, _error, stage) => assert.equal(stage, 'request'),
   });
-  assert.equal(controller.holdsAutomaticNarration, true, 'Pelham: city B cannot replace failed selected POI A');
+  assert.equal(controller.holdsAutomaticNarration, false, 'a failed request cannot own playback');
   const retryKeys: string[] = [];
   const failureDeps = { ...deps,
     request: async (_choice: StoryChoice, requestId: string) => { retryKeys.push(requestId); throw new Error('503'); },
@@ -153,6 +184,32 @@ async function units() {
 }
 
 function camera() {
+  for (const [name, latitude, longitude] of [['Kimball', 41.235659, -103.662983],
+    ['North Platte', 41.140276, -100.760145]] as const) {
+    const camera = new MapCameraController();
+    const frame = {width: 390, height: 760, top: 146, bottom: 204};
+    const fix = { latitude: latitude - 0.013, longitude, timestampMs: 1000, speedKmh: 92, heading: 0, accuracyMeters: 8 };
+    const first = camera.updateVehicle(fix, 1000, frame)!;
+    const focus = {...frame, subject: {latitude, longitude}};
+    let view = first;
+    for (let now = 1500; now <= 5000; now += 500)
+      view = camera.updateVehicle(fix, now, focus) ?? view;
+    assert(view.center && view.altitude && view.zoom && first.zoom && view.zoom < first.zoom, name + ' expands the viewport');
+    const span = view.altitude / 1.85;
+    for (const point of [fix, focus.subject]) {
+      const screenY = frame.height * (0.5 - (point.latitude - view.center.latitude) * 111320 / span);
+      assert(screenY > frame.top && screenY < frame.height - frame.bottom, name + ' fits both endpoints');
+    }
+    camera.pan();
+    assert.equal(camera.updateVehicle(fix, 5500, frame), undefined);
+    camera.follow();
+    const restored = camera.updateVehicle(fix, 5500, frame)!;
+    assert(restored.zoom && restored.zoom > view.zoom, 'follow returns toward road scale');
+    const far = new MapCameraController().updateVehicle(fix, 1000, {...frame, subject: {latitude: latitude + 1, longitude}});
+    assert.deepEqual(far, first, 'remote subject keeps road framing');
+    const slow = new MapCameraController().updateVehicle({...fix, speedKmh: 10}, 1000, frame)!;
+    assert(slow.zoom && slow.zoom > first.zoom, 'speed changes road scale');
+  }
   assert.equal(nearestHeading(359, 1), 361, 'north crossing takes two degrees');
   assert.equal(nearestHeading(1, 359), -1);
   const map = new MapCameraController(); const position = { latitude: 1, longitude: 2 };

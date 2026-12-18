@@ -1,5 +1,5 @@
 import type { AheadDiscoveryDiagnostic, MovementContext } from '@heycity/shared';
-import { aheadDiscovery } from '../config';
+import { aheadDiscovery, discoveryConfig } from '../config';
 import { distanceMeters } from './geo';
 import { createCandidateGeometry, deriveHeadingFromMovement, projectedSearchPoint, validateMovementContext } from './aheadDiscoveryGeometry';
 import { filterAheadCandidates } from './aheadDiscoveryFiltering';
@@ -11,6 +11,8 @@ import type { DiscoveryCandidate, DiscoveryDataProvider, ProviderDiscoveryCandid
 type AheadDiscoverySessionState = {
   previousMovement: MovementContext | null;
   candidates: ProviderDiscoveryCandidate[];
+  nearbyFallbackUntil?: number;
+  nearbyFallbackExpiry?: number;
   recentCandidates?: Map<string, ProviderDiscoveryCandidate>;
   lastRefreshedAtMs: number | null;
   lastAttemptedAtMs: number | null;
@@ -26,9 +28,12 @@ const states = new Map<string, AheadDiscoverySessionState>();
  * Automatic ranking continues to use filterAheadCandidates with real geometry below. */
 export function sessionDiscoveryCandidate(sessionId: string, providerId: string): DiscoveryCandidate | undefined {
   const state = states.get(sessionId);
-  const candidate = state?.candidates.find(c => c.providerId === providerId) ?? state?.recentCandidates?.get(providerId);
+  const current = state?.candidates.find(c => c.providerId === providerId);
+  const candidate = current ?? (state?.nearbyFallbackExpiry && Date.now() < state.nearbyFallbackExpiry
+    ? state.recentCandidates?.get(providerId) : undefined);
   if (!candidate || !state?.previousMovement) return undefined;
   const geometry = { ...candidate, ...createCandidateGeometry(state.previousMovement, candidate) };
+  if (!current && geometry.distanceMeters > aheadDiscovery.targetDistanceMaxM) return undefined;
   // Override heading only for eligibility, retaining truthful relative direction in the plan.
   return filterAheadCandidates([{ ...geometry, isAhead: true }]).included.length ? geometry : undefined;
 }
@@ -90,6 +95,10 @@ export async function evaluateAheadDiscovery(input: {
   const provider = input.provider ?? googleAheadDiscoveryProvider;
   const nowMs = input.nowMs ?? Date.now();
   const state = getState(input.sessionId);
+  if (state.nearbyFallbackUntil !== undefined && nowMs >= state.nearbyFallbackUntil) {
+    state.nearbyFallbackUntil = undefined;
+    state.recentCandidates = undefined;
+  }
   const stableHeading = deriveHeadingFromMovement(state.previousMovement, input.movement);
   const movement = { ...input.movement, headingDegrees: stableHeading };
   state.previousMovement = movement;
@@ -178,8 +187,8 @@ async function refreshProviderCandidates(
       radiusMeters: discoverySearchProfile(movement).radiusMeters,
       limit: aheadDiscovery.providerLimit,
     });
-    state.recentCandidates = new Map(state.candidates.map(candidate => [candidate.providerId, candidate]));
-    state.candidates = refreshed;
+    rememberMapCandidates(state, nowMs);
+    state.candidates = [...new Map(refreshed.map(candidate => [candidate.providerId, candidate])).values()];
     state.lastRefreshedAtMs = nowMs;
     state.lastErrorCode = undefined;
     logAheadDiscovery('ahead_discovery_provider_refresh_completed', {
@@ -188,6 +197,8 @@ async function refreshProviderCandidates(
       providerLatencyMs: Date.now() - startedAt,
     });
   } catch (e) {
+    rememberMapCandidates(state, nowMs);
+    state.candidates = [];
     state.lastErrorCode = safeErrorCode(e);
     logAheadDiscovery('ahead_discovery_provider_refresh_failed', {
       sessionId,
@@ -197,6 +208,17 @@ async function refreshProviderCandidates(
   } finally {
     state.refreshInProgress = false;
   }
+}
+
+function rememberMapCandidates(state: AheadDiscoverySessionState, nowMs: number) {
+  // An empty refresh can retire automatic offers without invalidating nearby map selections.
+  // Repeated empty results never extend the original fallback deadline.
+  if (!state.candidates.length) return;
+  state.recentCandidates = new Map(state.candidates.map(candidate => [candidate.providerId, candidate]));
+  const ttl = discoveryConfig.nearbyCacheTtlSeconds * 1000;
+  state.nearbyFallbackUntil = nowMs + ttl;
+  // Selection can run while GPS polling is suspended. Enforce the same TTL on wall time.
+  state.nearbyFallbackExpiry = Date.now() + ttl;
 }
 
 function evaluateCandidateSet(input: {
@@ -352,6 +374,8 @@ function createDiagnostic(input: {
   decision: AheadDiscoveryDiagnostic['decision'];
   filtered?: ReturnType<typeof filterAheadCandidates>;
 }): AheadDiscoveryDiagnostic {
+  const mapCandidates = input.state.candidates.length ? input.state.candidates
+    : Array.from(input.state.recentCandidates?.values() ?? []);
   const included = input.filtered?.included ?? [];
   const excluded = input.filtered?.excluded ?? [];
   return {
@@ -373,7 +397,7 @@ function createDiagnostic(input: {
     includedCandidateCount: included.length,
     excludedCandidateCount: excluded.length,
     exclusionReasonsSummary: input.filtered?.summary ?? {},
-    nearbyCandidates: filterAheadCandidates(input.state.candidates.map(candidate => ({
+    nearbyCandidates: filterAheadCandidates(mapCandidates.map(candidate => ({
       ...candidate, ...createCandidateGeometry(input.movement, candidate), isAhead: true,
     }))).included.filter(c => c.distanceMeters <= aheadDiscovery.targetDistanceMaxM)
       .sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 8)

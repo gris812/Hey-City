@@ -31,8 +31,12 @@ export function relativePoiDirection(origin: Coordinate | undefined, target: Coo
   return delta > 0 ? 'right' : 'left';
 }
 
+type VehicleFrame = { width: number; height: number; top: number; bottom: number; subject?: Coordinate };
 export type VehicleCameraFix = CameraMotion & Coordinate;
-const vehicleCamera = { tickMs: 500, maxFixAgeMs: 6000, maxFixAccuracyMeters: 50, maxBlendMs: 1800, turnDegreesPerTick: 24 } as const;
+const vehicleCamera = {
+  minSpan: 620, maxSpan: 5200, minSpeed: 15, maxSpeed: 110, spanPerKmh: 15,
+  spanTolerance: 0.09, maxSpanGrowth: 1.22, minSpanRatio: 0.82,
+  tickMs: 500, maxFixAgeMs: 6000, maxFixAccuracyMeters: 50, maxBlendMs: 1800, turnDegreesPerTick: 24 } as const;
 export const vehicleCameraTickMs = vehicleCamera.tickMs;
 
 export function markersInViewport<T extends { coordinate: Coordinate }>(markers: T[], region: Coordinate & {
@@ -71,7 +75,49 @@ export class MapCameraController {
   private lastVehicleHeading?: number;
   private orientationChanged = false;
 
-  updateVehicle(fix: VehicleCameraFix | undefined, now: number) {
+  private spanMeters?: number;
+  private frameOffset?: number;
+  private frameSubject?: Coordinate;
+
+  // Fit the two endpoints in screen space. Preserve road scale for distant subjects.
+  private frameVehicle(center: Coordinate, speed: number | null, frame: VehicleFrame) {
+    const {height, width, top, bottom, subject} = frame;
+    const usable = Math.max(height * 0.28, height - top - bottom);
+    const policy = vehicleCamera;
+    const base = policy.minSpan + Math.max(0, Math.min(policy.maxSpeed, speed ?? 0) - policy.minSpeed) * policy.spanPerKmh;
+    const radians = this.heading * Math.PI / 180;
+    const cosLat = Math.max(0.1, Math.cos(center.latitude * Math.PI / 180));
+    const east = subject ? (nearestHeading(center.longitude, subject.longitude) - center.longitude) * 111320 * cosLat : 0;
+    const north = subject ? (subject.latitude - center.latitude) * 111320 : 0;
+    const x = east * Math.cos(radians) - north * Math.sin(radians);
+    const y = east * Math.sin(radians) + north * Math.cos(radians);
+    const fit = height * Math.max(Math.abs(x) / Math.max(100, width - 210), Math.abs(y) / Math.max(100, usable - 150));
+    const canFit = !!subject && fit <= policy.maxSpan;
+    const wanted = Math.max(base, canFit ? fit : 0);
+    const old = this.spanMeters ?? wanted;
+    const span = Math.abs(wanted - old) < old * policy.spanTolerance && (!canFit || old >= fit) ? old :
+      Math.max(old * policy.minSpanRatio, Math.min(old * policy.maxSpanGrowth, wanted));
+    // During a zoom transition, keep the vehicle inside the usable rectangle.
+    const fraction = canFit ? 0.5 * Math.min(1, span / Math.max(1, fit)) : 0;
+    const offset = (top - bottom) / 2 + (canFit ? 0 : usable * 0.12);
+    const changed = span !== this.spanMeters || offset !== this.frameOffset ||
+      subject?.latitude !== this.frameSubject?.latitude || subject?.longitude !== this.frameSubject?.longitude;
+    this.spanMeters = span;
+    this.frameOffset = offset;
+    this.frameSubject = subject;
+    const meters = offset * span / height;
+    return {
+      changed,
+      center: {
+        latitude: Math.max(-90, Math.min(90, center.latitude + (north * fraction + meters * Math.cos(radians)) / 111320)),
+        longitude: (center.longitude + (east * fraction + meters * Math.sin(radians)) / (111320 * cosLat) + 540) % 360 - 180,
+      },
+      altitude: span * 1.85,
+      zoom: Math.log2(156543.03 * cosLat * height / span),
+    };
+  }
+
+  updateVehicle(fix: VehicleCameraFix | undefined, now: number, frame?: VehicleFrame) {
     const previous = this.vehicleFix;
     if (fix && now >= fix.timestampMs &&
         now - fix.timestampMs <= vehicleCamera.maxFixAgeMs && Math.abs(fix.latitude) <= 90 && Math.abs(fix.longitude) <= 180 &&
@@ -111,6 +157,10 @@ export class MapCameraController {
     this.orientationChanged = false;
     this.lastVehicleHeading = nextHeading;
     if (centerChanged) this.lastVehicleCenter = center;
+    if (center && this.following && fresh && frame && frame.width > 0 && frame.height > 0) {
+      const view = this.frameVehicle(center, accepted.speedKmh, frame);
+      return changed || view.changed ? { center: view.center, heading: nextHeading, altitude: view.altitude, zoom: view.zoom } : undefined;
+    }
     return changed ? { ...(centerChanged ? { center } : {}), heading: nextHeading } : undefined;
   }
 
@@ -123,11 +173,13 @@ export class MapCameraController {
       this.validCourse = { heading: motion.heading, timestampMs: motion.timestampMs };
     }
     this.reliableCourse = Boolean(this.validCourse && now - this.validCourse.timestampMs <= cameraReliability.maxCourseAgeMs);
+    if (!this.following && !this.orientationChanged) return undefined;
     const next = this.orientation === 'course-up' && this.reliableCourse ? this.validCourse!.heading : 0;
     this.heading = nearestHeading(this.heading, next);
     const command = { ...(this.following ? coordinate : {}), heading: this.heading };
     if (this.last?.latitude === command.latitude && this.last?.longitude === command.longitude && this.last?.heading === command.heading) return undefined;
     this.last = command;
+    if (!this.vehicleFix) this.orientationChanged = false;
     return { ...(this.following ? { center: coordinate } : {}), heading: this.heading };
   }
 }
