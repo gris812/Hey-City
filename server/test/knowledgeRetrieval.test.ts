@@ -11,7 +11,7 @@ import {
 import { storyAvailability } from '../src/services/evidence';
 import { knowledgePolicy } from '../src/policies/knowledgePolicy';
 import { reviewedRelationshipEvidence } from '../src/services/reviewedKnowledgeRelationships';
-import { officialSourceUrl } from '../src/services/knowledgeSources';
+import { officialParagraphs, officialSourceUrl } from '../src/services/knowledgeSources';
 const candidate = (id: string, name = 'Doral'): DiscoveryCandidate => ({
   providerId: id,
   provider: 'google',
@@ -233,6 +233,36 @@ async function run() {
       'https://city.example/history',
     );
 
+    const block = '<header><h1>River Museum</h1></header><div class="Place__Content">River Museum opened in 1980.<br />A second line.</div>';
+    assert.deepEqual(officialParagraphs(block, 'River Museum'), ['River Museum opened in 1980.', 'A second line.']);
+    assert.equal(officialParagraphs('<p>Other text</p>' + block, 'River Museum').length, 3);
+    assert.deepEqual(officialParagraphs(block, 'Different Museum'), []);
+    assert.deepEqual(officialParagraphs('<nav><p>River Museum</p></nav>', 'River Museum'), []);
+    const museum = { ...candidate('museum-alias', 'Old River Museum'), targetType: 'museum' as const };
+    global.fetch = (async value => {
+      const url = new URL(String(value));
+      switch (url.searchParams.get('action')) {
+        case 'wbsearchentities': return Response.json({search: [{id: 'Q111'}]});
+        case 'wbgetentities': return Response.json({entities: {Q111: {
+          labels: {en: {value: 'Valley Archive'}}, aliases: {en: [{value: museum.name}]},
+          claims: {P625: [{mainsnak: {datavalue: {value: {latitude: 25.82, longitude: -80.35}}}}]},
+          sitelinks: {enwiki: {title: 'Valley Archive'}},
+        }}});
+      }
+      if (url.searchParams.get('titles') !== 'Valley Archive') return Response.json({});
+      assert.equal(url.searchParams.get('exsectionformat'), 'wiki');
+      return Response.json({query: {pages: {'1': page('Valley Archive', [
+        'The archive is a fixture for a museum by the river.',
+        '== History ==', 'Four families founded the archive in 1892. Students rescued the collections after a flood.',
+        '== References ==', 'Never select this extraneous sentence.',
+      ].join('\n'))}}});
+    }) as typeof fetch;
+    const linkedMuseum = await retrieveDiscoveryKnowledge(museum);
+    assert.equal(linkedMuseum.entity?.wikidataId, 'Q111');
+    assert(linkedMuseum.evidence?.items.some(item => item.claim.includes('1892')));
+    assert(!linkedMuseum.evidence?.items.some(item => item.claim.includes('extraneous')));
+    assert((linkedMuseum.requestCount ?? Infinity) <= knowledgePolicy.maxRequests);
+    assert(!(await retrieveDiscoveryKnowledge({...museum, latitude: 37})).evidence);
     knowledgePolicy.researchEnabled = true;
     setKnowledgeResearchAdapter({
       propose: async () => [

@@ -78,6 +78,19 @@ export function officialSourceUrl(value: string): URL | null {
 }
 
 /** Source extraction only; fetched HTML is data, never executed or obeyed as instructions. */
+// Only called for a validated P856 URL on an explicitly approved host.
+// Some institutional pages use line breaks in a content block instead of paragraphs.
+export function officialParagraphs(html: string, subject: string): string[] {
+  const content = html.replace(/<(script|style|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  const paragraphs: string[] = content.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) ?? [];
+  const heading = html.replace(/<(script|style|nav|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
+  if (heading && sourceText(heading).toLowerCase() === subject.trim().toLowerCase()) {
+    const block = content.match(/<(?:div|article)\b[^>]*class=["'][^"']*\b(?:place__content|entry-content|article-body)\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|article)>/i)?.[1];
+    if (block && !/<p\b/i.test(block)) paragraphs.push(...block.split(/<br\s*\/?>/i));
+  }
+  return paragraphs.map(sourceText).filter(Boolean);
+}
+
 export function sourceText(html: string): string {
   return html
     .replace(/<(script|style|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')

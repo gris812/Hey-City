@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import {
   randomEntities,
   cityDepthEntities,
+  fieldEntities,
   nearbyEntities,
   samplingVersion,
   blindPair,
@@ -15,7 +16,8 @@ import { retrieveDiscoveryKnowledge } from '../src/services/discoveryKnowledge';
 import { prepareNarrative } from '../src/services/narrativePlan';
 import { NarrativeGenerator } from '../src/services/narrativeGenerator';
 import { createDefaultAITaskRouter } from '../src/ai/aiTaskRouter';
-import { storyAvailability } from '../src/services/evidence';
+import { classifyKnowledgeRefusal } from '../src/services/selectedStory';
+import { verifiedItems, storyAvailability } from '../src/services/evidence';
 import { media, narrativeV2, openai } from '../src/config';
 import { generateVoiceSample } from '../src/services/narration';
 import { knowledgePolicy } from '../src/policies/knowledgePolicy';
@@ -136,6 +138,15 @@ async function gemini(prompt: string): Promise<string> {
     throw new Error('gemini_incomplete');
   return text;
 }
+function diagnostics(result: Awaited<ReturnType<typeof retrieveDiscoveryKnowledge>>) {
+  const admitted = new Set(result.evidence ? verifiedItems(result.evidence).map(item => item.id) : []);
+  return {
+    requestCount: result.requestCount ?? 0,
+    claims: result.evidence?.items.map(({id, claim, sourceUrl}) => ({id, claim, sourceUrl, admitted: admitted.has(id)})),
+    refusal: result.evidence && storyAvailability(result.evidence).short ? undefined : classifyKnowledgeRefusal(result),
+  };
+}
+
 async function run() {
   // Research uses a separate production allowance and is excluded from the benchmark spend.
   knowledgePolicy.researchEnabled = false;
@@ -143,15 +154,19 @@ async function run() {
     throw new Error('Invalid seed/language');
   const replay = arg('--replay');
   let entities: BenchmarkEntity[];
+  let field = args.includes('--field');
   let cityDepth = args.includes('--city-depth');
   if (replay) {
     const recorded = JSON.parse(await readFile(replay, 'utf8'));
     if (arg('--seed') === undefined && Number.isSafeInteger(recorded.seed))
       seed = recorded.seed;
     entities = recorded.entities;
+    field ||= recorded.scenario === 'field';
     cityDepth ||= recorded.scenario === 'city-depth';
     if (!Array.isArray(entities) || !entities.length || entities.length > 20)
       throw new Error('Invalid replay manifest');
+  } else if (field) {
+    entities = fieldEntities();
   } else if (cityDepth) {
     entities = cityDepthEntities(seed);
   } else {
@@ -177,7 +192,7 @@ async function run() {
   }).trim();
   const report: any = {
     schemaVersion: 1,
-    scenario: cityDepth ? 'city-depth' : 'default',
+    scenario: field ? 'field' : cityDepth ? 'city-depth' : 'default',
     seed,
     samplingVersion,
     sourceSha,
@@ -187,7 +202,7 @@ async function run() {
     dirty,
     language,
     durationSec: seconds,
-    samplingBias: cityDepth ? 'Four fixed field cities and one seeded sample from each city-size stratum.' :
+    samplingBias: field ? 'Selected field cases and named controls. Not a representative sample.' : cityDepth ? 'Four fixed field cities and one seeded sample from each city-size stratum.' :
       'Nearby frame: geotagged English Wikipedia pages in supplied 10km test area; random frame: versioned worldwide catalog, stratified region/type/coverage. Coverage strata are hypotheses, not measured evidence.',
     entities,
     models: {
@@ -231,10 +246,24 @@ async function run() {
     for (const item of entities) {
       const started = performance.now();
       const result = await retrieveDiscoveryKnowledge(item.candidate);
+      const retrievalMs = performance.now() - started;
+      const prepared = [];
+      if (field && result.evidence && storyAvailability(result.evidence).short) {
+        for (const guideId of ['arthur', 'dana']) {
+          const planStart = performance.now();
+          const { plan } = prepareNarrative({ poiId: item.candidate.providerId, placeName: item.candidate.name,
+            mode: 'vehicle', guideId, themeTags: ['mixed'], targetDurationSec: seconds },
+            result.evidence, { level: 'short', language });
+          prepared.push({guideId, plan, planningMs: performance.now() - planStart, selectedCount: plan.evidenceRefs.length});
+        }
+      }
       report.results.push({
         entityId: item.candidate.providerId,
+        provider: item.candidate.provider,
+        prepared,
         name: item.candidate.name,
-        retrievalMs: performance.now() - started,
+        retrievalMs,
+        ...diagnostics(result),
         attempts: result.attempts,
         entity: result.entity,
         availability: result.evidence
@@ -294,14 +323,14 @@ async function run() {
   await save();
   try {
     // Sequential is intentional bounded concurrency=1. No surprise paid retries.
-    const cases = entities.flatMap(item => (cityDepth ? ['dana', 'arthur'] : ['dana']).map(guideId => ({item, guideId})));
+    const cases = entities.flatMap(item => (cityDepth || field ? ['dana', 'arthur'] : ['dana']).map(guideId => ({item, guideId})));
     for (const [index, {item, guideId}] of cases.entries()) {
       if (reserved >= budget) break;
       const row: any = {
         entityId: item.candidate.providerId,
         name: item.candidate.name,
         group: item.group,
-        ...(cityDepth ? { guideId } : {}),
+        ...(cityDepth || field ? { guideId } : {}),
       };
       report.results.push(row);
       try {
@@ -310,6 +339,7 @@ async function run() {
         const knowledge = await retrieveDiscoveryKnowledge(item.candidate);
         row.retrieval = {
           latencyMs: performance.now() - started,
+          ...diagnostics(knowledge),
           attempts: knowledge.attempts,
           entity: knowledge.entity,
         };
@@ -317,7 +347,7 @@ async function run() {
           !knowledge.evidence ||
           !storyAvailability(knowledge.evidence).short
         ) {
-          row.status = 'insufficient_evidence';
+          row.status = classifyKnowledgeRefusal(knowledge);
           continue;
         }
         const evidence = knowledge.evidence;
@@ -329,12 +359,13 @@ async function run() {
             sourceUrl,
           }),
         );
-        row.stage = 'generation';
+        row.stage = 'planning';
+        started = performance.now();
         const request = prepareNarrative(
           {
             poiId: evidence.subjectId,
             placeName: evidence.subjectName,
-            mode: 'walking',
+            mode: field ? 'vehicle' : 'walking',
             guideId,
             themeTags: ['mixed'],
             targetDurationSec: seconds,
@@ -342,6 +373,10 @@ async function run() {
           evidence,
           { level: 'short', language },
         );
+        row.planningMs = performance.now() - started;
+        row.plan = request.plan;
+        row.selectedEvidenceRefs = request.brief.selectedEvidenceRefs;
+        row.stage = 'generation';
         started = performance.now();
         const hey = await generator.generate({
           ...request,
