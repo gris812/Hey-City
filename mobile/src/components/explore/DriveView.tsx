@@ -7,6 +7,7 @@ import { driveCategory, drivePlaceAction, needsCompactDriveType, type drivePlace
 import type { ExploreNearbyPlace } from './ExploreHomeView';
 
 type DriveViewProps = {
+  nearbyCount: number;
   candidate?: NonNullable<ReturnType<typeof drivePlace<ExploreNearbyPlace>>>;
   availability: StoryAvailabilityState;
   distance?: string;
@@ -27,7 +28,7 @@ const categoryIcon = {
 };
 
 export const DriveView = React.memo(function DriveView({
-  candidate, availability, distance, direction, story, onDetails, onTellNow, onClear, onPause, onResume, onStop, onTranscript,
+  nearbyCount, candidate, availability, distance, direction, story, onDetails, onTellNow, onClear, onPause, onResume, onStop, onTranscript,
 }: DriveViewProps) {
   const { t } = useAppTranslation();
   const { width, fontScale } = useWindowDimensions();
@@ -41,6 +42,9 @@ export const DriveView = React.memo(function DriveView({
       <View style={panelStyle}>
         <Text style={styles.meta}>{t(`guide.${story.guideId}`)} · {t(`playback.${story.phase}`)}</Text>
         <Text accessibilityRole="header" accessibilityLabel={story.title} numberOfLines={2} style={titleStyle}>{story.title}</Text>
+        {(distance || direction) && <Text style={styles.meta}>
+          {[distance, direction && t(`drive.direction.${direction}`)].filter(Boolean).join(' · ')}
+        </Text>}
         {story.progress !== undefined && (
           <View accessibilityRole="progressbar" accessibilityLabel={t('drive.progress')} accessibilityValue={{ min: 0, max: 100, now: story.progress }} style={styles.progress}>
             <View style={[styles.progressFill, { width: `${story.progress}%` }]} />
@@ -57,7 +61,7 @@ export const DriveView = React.memo(function DriveView({
   if (!candidate) {
     return (
       <View style={panelStyle}>
-        <Text style={styles.meta}>{t('drive.ambient')}</Text>
+        <Text style={styles.meta}>{nearbyCount ? t('walking.nearby') + ' · ' + nearbyCount : t('drive.ambient')}</Text>
       </View>
     );
   }

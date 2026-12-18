@@ -181,7 +181,7 @@ export function LiveScreen() {
     driveDiscoveryOn,
     sessionId,
     sessionError,
-    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, stopTracking, suppressAutomaticTarget,
+    storyNotice, discoveryNotice, dismissDiscoveryNotice, dismissedPoiIds, failedInEncounter, stopTracking, suppressAutomaticTarget,
     dismissStoryNotice,
     dismissExplicitTarget,
     explicitTarget,
@@ -258,7 +258,7 @@ export function LiveScreen() {
   const selectStoryForPlace = (place: ExploreNearbyPlace, level: 'short' | 'long' = 'short') => {
     setSelectedExplorePlace(null);
     setMapTarget(undefined);
-    void tellPlaceNow(place, level, shouldUseDrivePresentation(movementMode, Boolean(sessionId)));
+    void tellPlaceNow(place, level);
   };
   const retryExploration = () => {
     const target = presentation.playback?.target;
@@ -293,7 +293,7 @@ export function LiveScreen() {
   );
   const aheadDecision = lastResult?.aheadDiscovery?.decision;
   const automaticTarget = aheadDecision?.type === 'target_selected' ? aheadDecision.target : null;
-  const aheadTarget = automaticTarget && !dismissedPoiIds.includes(automaticTarget.providerId) &&
+  const aheadTarget = automaticTarget && !dismissedPoiIds.includes(automaticTarget.providerId) && !failedInEncounter(automaticTarget.providerId) &&
     !isStoryAutoSuppressed(storyAvailabilityFor(automaticTarget.providerId)) ? automaticTarget : null;
   const liveDistance = (latitude: number, longitude: number, fallback: number) =>
     deviceLocation ? distanceMeters(deviceLocation, { latitude, longitude }) : fallback;
@@ -333,7 +333,8 @@ export function LiveScreen() {
       distanceMeters: liveDistance(place.latitude, place.longitude, Number.NaN),
     }));
   const selectablePlaces = [...storyPlaces, ...exploreNearbyPlaces.filter(place => !storyPlaces.some(storyPlace => storyPlace.id === place.id))];
-  const cardTarget = explorePlaybackTarget(presentation) ?? explicitTarget ?? pinnedTarget;
+  const playbackSubject = explorePlaybackTarget(presentation);
+  const cardTarget = playbackSubject ?? explicitTarget ?? pinnedTarget;
   const cardMetadata = cardTarget && (selectablePlaces.find(place => place.id === cardTarget.id) ??
     (pinnedTarget?.id === cardTarget.id ? pinnedTarget : undefined));
   const exploreActiveTarget: ExploreActiveTarget | undefined = cardTarget ? {
@@ -372,7 +373,7 @@ export function LiveScreen() {
     } : undefined),
     pinned: forDrive(pinnedTarget),
     ahead: lastResult?.aheadDiscovery?.topCandidates
-      .filter(candidate => candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) &&
+      .filter(candidate => candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) && !failedInEncounter(candidate.providerId) &&
         !isStoryAutoSuppressed(storyAvailabilityFor(candidate.providerId)))
       .filter(candidate => candidate.providerId === lastResult?.suggestedPoiId &&
         (storyAvailabilityFor(candidate.providerId) === 'ready' ||
@@ -788,6 +789,7 @@ export function LiveScreen() {
             stopTracking(place.id);
           }}
           activeTarget={exploreActiveTarget}
+          storySubject={playbackSubject && exploreActiveTarget?.id === playbackSubject.id ? exploreActiveTarget : undefined}
           guideImage={guideImages[vehicleStory?.guideId ?? preferences.preferredGuideId]}
           viewModel={exploreHomeViewModel}
           onOpenMenu={() => navigation.navigate('Settings' as never)}
@@ -801,7 +803,8 @@ export function LiveScreen() {
           onStopDriveStory={() => void finishStory('skipped')}
           onDriveTranscript={() => { if (canOpenDriveDetails(lastMotion, Date.now())) openTranscript(); }}
           onSelectPlace={place => {
-            if (explicitTarget?.id !== place.id) dismissExplicitTarget();
+            if (driveView && !canOpenDriveDetails(lastMotion, Date.now())) return;
+            if (explicitTarget?.id !== place.id) dismissExplicitTarget(place.id);
             dismissStoryNotice();
             setMapTarget(place);
             setSelectedExplorePlace(!driveView || canOpenDriveDetails(lastMotion, Date.now()) ? place : null);

@@ -6,6 +6,22 @@ const maxTtlMs = 300_000;
 
 export class StoryAvailabilityCache {
   private revision?: string;
+  // A failed offer stays manually selectable. Only a new encounter can re-arm automation.
+  private failedEncounter = new Set<string>();
+
+  suppressForEncounter(id: string) {
+    if (this.failedEncounter.size >= 128) this.failedEncounter.delete(this.failedEncounter.values().next().value!);
+    this.failedEncounter.add(id);
+  }
+
+  observeCandidates(ids: readonly string[]) {
+    if (!ids.length) return; // A failed or empty refresh is not proof the traveler left.
+    const present = new Set(ids);
+    for (const id of this.failedEncounter) if (!present.has(id)) this.failedEncounter.delete(id);
+  }
+
+  failedInEncounter(id: string) { return this.failedEncounter.has(id); }
+
   private entries = new Map<string, Partial<Record<Level, { status: Outcome; expiresAt: number }>>>();
 
   observeRevision(revision?: string) {
@@ -15,7 +31,7 @@ export class StoryAvailabilityCache {
     return true;
   }
 
-  clear() { this.entries.clear(); this.revision = undefined; }
+  clear() { this.failedEncounter.clear(); this.entries.clear(); this.revision = undefined; }
 
   record(id: string, level: Level, status: Outcome, ttl = maxTtlMs, now = Date.now()) {
     if (!Number.isFinite(ttl) || ttl <= 0) return;
@@ -55,7 +71,7 @@ export class StoryAvailabilityCache {
   }
 
   unavailableIds() {
-    return [...this.entries.keys()].filter(id => isStoryAutoSuppressed(this.state(id)));
+    return [...new Set([...this.failedEncounter, ...[...this.entries.keys()].filter(id => isStoryAutoSuppressed(this.state(id)))])];
   }
 
   expire(now = Date.now()) {

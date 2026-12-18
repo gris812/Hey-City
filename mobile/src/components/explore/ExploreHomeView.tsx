@@ -13,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import * as Location from 'expo-location';
@@ -24,7 +25,7 @@ import type { ExploreHomeViewModel } from '../../presentation/liveForeground';
 import { MapCameraController, hasReliableMovementCourse, markersInViewport, relativePoiDirection, vehicleCameraTickMs, type VehicleCameraFix } from '../../presentation/mapCamera';
 import { DriveCompass } from './DriveCompass';
 import { DriveView } from './DriveView';
-import { canOpenDriveDetails, type drivePlace, type driveStory } from '../../presentation/driveView';
+import { nearbyPresentation, canOpenDriveDetails, type drivePlace, type driveStory } from '../../presentation/driveView';
 import { exploreTopLayout } from '../../presentation/safeAreaLayout';
 
 export type ExploreHomeMarker = {
@@ -63,6 +64,7 @@ export type ExploreHomeViewProps = {
   markers: ExploreNearbyPlace[];
   nearbyPlaces: ExploreNearbyPlace[];
   activeTarget?: ExploreActiveTarget;
+  storySubject?: ExploreActiveTarget;
   greeting?: string;
   mapTarget?: ExploreNearbyPlace;
   currentLocation?: LatLng;
@@ -102,7 +104,7 @@ export function ExploreHomeView({
   region,
   markers,
   nearbyPlaces,
-  activeTarget, greeting, mapTarget, currentLocation, onStopTracking, onRetryNotice,
+  activeTarget, storySubject, greeting, mapTarget, currentLocation, onStopTracking, onRetryNotice,
   guideImage,
   viewModel,
   onOpenMenu,
@@ -131,12 +133,16 @@ export function ExploreHomeView({
   useEffect(() => {
     if (Platform.OS === 'ios' && storyNotice && !statusMessage) AccessibilityInfo.announceForAccessibility(storyNotice);
   }, [storyNotice, statusMessage]);
-  const visibleNearbyPlaces = (vehicleMode ? [] : nearbyPlaces)
-    .filter((place) => place.id !== activeTarget?.id)
-    .slice(0, 4);
   const { controlTop, searchTop, statusTop } = exploreTopLayout(topInset, spacing.md);
   const mapRef = useRef<MapView | null>(null);
 
+  const { width } = useWindowDimensions();
+  const [inspected, setInspected] = useState<ExploreNearbyPlace>();
+  useEffect(() => {
+    if (!inspected) return;
+    const timer = setTimeout(() => setInspected(undefined), 4500);
+    return () => clearTimeout(timer);
+  }, [inspected]);
   const camera = useRef(new MapCameraController());
   const [cameraVersion, setCameraVersion] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -175,7 +181,8 @@ export function ExploreHomeView({
   }, [mapReady, sheetHeight, mapTarget, currentLocation, statusTop, height, vehicleMode]);
   const storyAvailability = activeTarget ? storyAvailabilityFor?.(activeTarget.id) : undefined;
   const selectionBusy = storyAvailability === 'checking';
-  const highlightedPlace = vehicleStory ? activeTarget ?? driveCandidate?.place : driveCandidate?.place ?? mapTarget ?? activeTarget;
+  const highlightedPlace = storySubject ?? (vehicleStory ? undefined : driveCandidate?.place ?? mapTarget ?? activeTarget);
+  const focus = storySubject?.coordinate ?? (!vehicleStory && driveCandidate?.relation === 'selected' ? driveCandidate.place.coordinate : undefined);
   const compassCourseKnown = camera.current.reliableCourse && hasReliableMovementCourse(gpsFix.current ?? motion, now);
   const viewportMarkers = markersInViewport(markers, viewport);
   const visibleMarkers = highlightedPlace
@@ -191,14 +198,52 @@ export function ExploreHomeView({
     const position = { latitude: region.latitude, longitude: region.longitude };
     const time = Date.now();
     const command = smoothVehicleCamera
-      ? camera.current.updateVehicle(gpsFix.current ?? motion ?? undefined, time)
+      ? camera.current.updateVehicle(gpsFix.current ?? motion ?? undefined, time, {
+          width, height, top: statusTop + 20, bottom: sheetHeight + 28, subject: focus,
+        })
       : camera.current.update(position, motion, time);
     if (command) mapRef.current?.animateCamera(command, { duration: smoothVehicleCamera ? 400 : 450 });
-  }, [mapReady, appActive, region.latitude, region.longitude, motion, now, cameraVersion, smoothVehicleCamera]);
+  }, [mapReady, appActive, region.latitude, region.longitude, motion, now, cameraVersion, smoothVehicleCamera, width, height, statusTop, sheetHeight, focus?.latitude, focus?.longitude]);
   const changeCamera = (action: () => void) => { action(); setCameraVersion(value => value + 1); };
 
   const driveCandidatePlace = driveCandidate?.place;
   const driveDetailsAllowed = canOpenDriveDetails(motion, now);
+  const nearby = nearbyPresentation(nearbyPlaces, vehicleMode, driveDetailsAllowed,
+    vehicleMode ? driveCandidatePlace?.id : activeTarget?.id);
+  const visibleNearbyPlaces = nearby.list;
+  const nearbyRow = visibleNearbyPlaces.length ? (
+    <>
+      <Text style={styles.nearbyTitle}>{t('walking.interestingNearby')}</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.nearbyRow}
+      >
+        {visibleNearbyPlaces.map((place) => (
+          <TouchableOpacity
+            key={place.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${t('walking.openPlace')}: ${place.title}`}
+            activeOpacity={0.86}
+            style={styles.nearbyCard}
+            onPress={() => onSelectPlace(place)}
+          >
+            <View style={styles.nearbyMarker}>
+              <MapPin targetType={place.targetType} compact />
+            </View>
+            <Text style={styles.nearbyName} numberOfLines={2}>
+              {place.title}
+            </Text>
+            <Text style={styles.nearbyDistance}>{storyAvailabilityFor?.(place.id) === 'unavailable' ? t('walking.storyUnavailable') : measurements.distance(place.distanceMeters)}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+    </>
+  ) : null;
+  const driveSubject = vehicleStory ? storySubject : driveCandidatePlace;
+  const offscreenSubject = storySubject && !markersInViewport([storySubject], viewport).length ? storySubject : undefined;
+  const label = inspected ?? offscreenSubject;
+  const direction = relativePoiDirection(currentLocation, label?.coordinate, gpsFix.current ?? motion, now);
   const allowClear = driveCandidate && (driveCandidate.relation === 'selected' || driveCandidate.relation === 'pinned' ||
     (driveCandidate.relation === 'ahead' && driveDetailsAllowed));
 
@@ -209,7 +254,13 @@ export function ExploreHomeView({
         style={StyleSheet.absoluteFillObject}
         initialRegion={region}
         onMapReady={() => setMapReady(true)}
-        onRegionChangeComplete={setViewport}
+        onRegionChangeComplete={(region, details) => {
+          setViewport(region);
+          if (details?.isGesture && camera.current.following) changeCamera(() => camera.current.pan());
+        }}
+        onTouchStart={event => {
+          if (camera.current.following && event.nativeEvent.touches.length > 1) changeCamera(() => camera.current.pan());
+        }}
         onPanDrag={() => { if (camera.current.following) changeCamera(() => camera.current.pan()); }}
         rotateEnabled={false}
         showsUserLocation
@@ -223,13 +274,31 @@ export function ExploreHomeView({
             coordinate={marker.coordinate}
             title={marker.title}
             anchor={{ x: 0.5, y: 1 }}
-            onPress={() => onSelectPlace(marker)}
+            zIndex={highlightedPlace?.id === marker.id ? 2 : 1}
+            onPress={() => {
+              if (storySubject || vehicleStory || (vehicleMode && !canOpenDriveDetails(motion, Date.now()))) {
+                setInspected(marker);
+              } else onSelectPlace(marker);
+            }}
           >
-            <MapPin targetType={marker.targetType} selected={marker.selected} />
+            <View style={styles.marker}>
+              {highlightedPlace?.id === marker.id && (
+                <Text style={styles.markerLabel} numberOfLines={2}>{marker.title}</Text>
+              )}
+              <MapPin targetType={marker.targetType} selected={marker.id === highlightedPlace?.id} />
+            </View>
           </Marker>
         ))}
       </MapView>
 
+      {label && !storyNotice && !statusMessage && (
+        <View pointerEvents="none" style={[styles.inspection, { top: statusTop }]}>
+          <Text numberOfLines={3} style={styles.markerLabel}>
+            {[label.title, Number.isFinite(label.distanceMeters) && measurements.distance(label.distanceMeters),
+              direction && t(`drive.direction.${direction}`)].filter(Boolean).join(' · ')}
+          </Text>
+        </View>
+      )}
       <View style={[styles.topBar, { top: controlTop }]}>
         <TouchableOpacity
           accessibilityRole="button"
@@ -276,9 +345,9 @@ export function ExploreHomeView({
           onPress={() => changeCamera(() => camera.current.toggleOrientation())}>
           <DriveCompass heading={camera.current.heading} waiting={camera.current.orientation === 'course-up' && !compassCourseKnown} />
         </TouchableOpacity>
-        {!camera.current.following && <TouchableOpacity accessibilityRole="button" style={styles.roundButton}
+        {!camera.current.following && <TouchableOpacity accessibilityRole="button" style={[styles.roundButton, styles.followButton]}
           accessibilityLabel={t('map.follow')} onPress={() => changeCamera(() => camera.current.follow())}>
-          <Text style={styles.audioBadgeIcon}>◎</Text>
+          <Text style={styles.followText}>{locale === 'ru' ? 'Ко мне' : 'Recenter'}</Text>
         </TouchableOpacity>}
         {!vehicleMode && onEndExploration && <TouchableOpacity accessibilityRole="button" style={styles.roundButton}
           accessibilityLabel={t('walking.endSession')} onPress={onEndExploration}>
@@ -353,12 +422,13 @@ export function ExploreHomeView({
       )}
 
       {vehicleMode && onPauseDriveStory && onResumeDriveStory && onStopDriveStory ? (
-        <View pointerEvents="box-none" style={styles.driveDock}>
+        <View pointerEvents="box-none" style={styles.driveDock} onLayout={event => setSheetHeight(event.nativeEvent.layout.height)}>
           <DriveView
+            nearbyCount={nearby.count}
             candidate={driveCandidate}
             availability={driveCandidatePlace ? storyAvailabilityFor?.(driveCandidatePlace.id) ?? 'unknown' : 'unknown'}
-            distance={driveCandidatePlace && Number.isFinite(driveCandidatePlace.distanceMeters) ? measurements.distance(driveCandidatePlace.distanceMeters) : undefined}
-            direction={relativePoiDirection(currentLocation, driveCandidatePlace?.coordinate, gpsFix.current ?? motion, now)}
+            distance={driveSubject && Number.isFinite(driveSubject.distanceMeters) ? measurements.distance(driveSubject.distanceMeters) : undefined}
+            direction={relativePoiDirection(currentLocation, driveSubject?.coordinate, gpsFix.current ?? motion, now)}
             story={vehicleStory}
             onDetails={driveCandidatePlace && driveDetailsAllowed ? onSelectPlace : undefined}
             onTellNow={driveCandidatePlace && onTellNow ? onTellNow : undefined}
@@ -368,6 +438,7 @@ export function ExploreHomeView({
             onStop={onStopDriveStory}
             onTranscript={driveDetailsAllowed ? onDriveTranscript : undefined}
           />
+          {!vehicleStory && nearbyRow && <View style={styles.stoppedNearby}>{nearbyRow}</View>}
         </View>
       ) : (
       <View style={styles.bottomSheet} onLayout={event => setSheetHeight(event.nativeEvent.layout.height)}>
@@ -446,35 +517,7 @@ export function ExploreHomeView({
           </TouchableOpacity>
         )}
 
-        {visibleNearbyPlaces.length > 0 ? (
-          <>
-            <Text style={styles.nearbyTitle}>{t('walking.interestingNearby')}</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.nearbyRow}
-            >
-              {visibleNearbyPlaces.map((place) => (
-                <TouchableOpacity
-                  key={place.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${t('walking.openPlace')}: ${place.title}`}
-                  activeOpacity={0.86}
-                  style={styles.nearbyCard}
-                  onPress={() => onSelectPlace(place)}
-                >
-                  <View style={styles.nearbyMarker}>
-                    <MapPin targetType={place.targetType} compact />
-                  </View>
-                  <Text style={styles.nearbyName} numberOfLines={2}>
-                    {place.title}
-                  </Text>
-                  <Text style={styles.nearbyDistance}>{storyAvailabilityFor?.(place.id) === 'unavailable' ? t('walking.storyUnavailable') : measurements.distance(place.distanceMeters)}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </>
-        ) : !vehicleMode ? (
+        {nearbyRow ?? (!vehicleMode ? (
           <TouchableOpacity
             accessibilityRole="button"
             style={styles.guidedButton}
@@ -483,7 +526,7 @@ export function ExploreHomeView({
           >
             <Text style={styles.guidedButtonText}>{t('walking.chooseWalk')}</Text>
           </TouchableOpacity>
-        ) : null}
+        ) : null)}
         </>}
       </View>
       )}
@@ -560,7 +603,13 @@ export function formatTargetType(targetType: string | undefined, locale: 'en' | 
 
 
 const styles = StyleSheet.create({
-  cameraControls: { position: 'absolute', right: spacing.md, zIndex: 30, gap: spacing.sm },
+  marker: { alignItems: 'center' },
+  markerLabel: { maxWidth: 190, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 8, overflow: 'hidden',
+    backgroundColor: colors.surface, color: colors.foreground, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  inspection: { position: 'absolute', alignSelf: 'center', zIndex: 24 },
+  followButton: { width: 'auto', paddingHorizontal: 12 },
+  followText: { color: colors.primary, fontWeight: '700', fontSize: 16 },
+  cameraControls: { alignItems: 'flex-end', position: 'absolute', right: spacing.md, zIndex: 30, gap: spacing.sm },
   stage: {
     overflow: 'hidden',
     backgroundColor: colors.surfaceMuted,
@@ -685,6 +734,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primarySoft,
   },
   retryText: { ...typography.caption, color: colors.primary, fontWeight: '700' },
+  stoppedNearby: { backgroundColor: colors.surface, padding: spacing.sm, borderRadius: radius.lg },
   driveDock: {
     position: 'absolute', left: spacing.sm, right: spacing.sm, bottom: spacing.sm, zIndex: 28, gap: spacing.sm,
   },

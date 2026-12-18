@@ -35,6 +35,14 @@ export function driveStory(state: Pick<LivePresentationState, 'playback' | 'play
   };
 }
 
+// A moving driver sees a count. Details are available only on a reliable stopped fix.
+export function nearbyPresentation<T extends { id: string }>(
+  places: readonly T[], vehicle: boolean, stopped: boolean, activeId?: string,
+) {
+  const others = places.filter(place => place.id !== activeId);
+  return { count: others.length, list: vehicle && !stopped ? [] : others };
+}
+
 export function drivePlaceAction(availability: StoryAvailabilityState) {
   return availability === 'ready' || availability === 'unknown' || availability === 'temporary_failure';
 }
