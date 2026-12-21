@@ -293,7 +293,7 @@ export function LiveScreen() {
   );
   const aheadDecision = lastResult?.aheadDiscovery?.decision;
   const automaticTarget = aheadDecision?.type === 'target_selected' ? aheadDecision.target : null;
-  const aheadTarget = automaticTarget && !dismissedPoiIds.includes(automaticTarget.providerId) && !failedInEncounter(automaticTarget.providerId) &&
+  const aheadTarget = automaticTarget && automaticTarget.approach !== 'passed' && !dismissedPoiIds.includes(automaticTarget.providerId) && !failedInEncounter(automaticTarget.providerId) &&
     !isStoryAutoSuppressed(storyAvailabilityFor(automaticTarget.providerId)) ? automaticTarget : null;
   const liveDistance = (latitude: number, longitude: number, fallback: number) =>
     deviceLocation ? distanceMeters(deviceLocation, { latitude, longitude }) : fallback;
@@ -308,6 +308,7 @@ export function LiveScreen() {
     targetType: candidate.targetType,
     distanceMeters: liveDistance(candidate.latitude, candidate.longitude, candidate.distanceMeters),
     isAhead: candidate.isAhead,
+    approach: candidate.approach,
     selected: candidate.providerId === aheadTarget?.providerId,
   }));
   const driveView = shouldUseDrivePresentation(movementMode, Boolean(sessionId));
@@ -372,8 +373,8 @@ export function LiveScreen() {
       ...ownedTarget, targetType: selectedMetadata?.targetType, distanceMeters: selectedMetadata?.distanceMeters ?? Number.NaN,
     } : undefined),
     pinned: forDrive(pinnedTarget),
-    ahead: lastResult?.aheadDiscovery?.topCandidates
-      .filter(candidate => candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) && !failedInEncounter(candidate.providerId) &&
+    ahead: [...aheadCandidates, ...(lastResult?.aheadDiscovery?.nearbyCandidates ?? [])]
+      .filter(candidate => candidate.approach !== 'passed' && candidate.isAhead && !dismissedPoiIds.includes(candidate.providerId) && !failedInEncounter(candidate.providerId) &&
         !isStoryAutoSuppressed(storyAvailabilityFor(candidate.providerId)))
       .filter(candidate => candidate.providerId === lastResult?.suggestedPoiId &&
         (storyAvailabilityFor(candidate.providerId) === 'ready' ||
@@ -777,7 +778,7 @@ export function LiveScreen() {
           topInset={insets.top}
           region={exploreRegion}
           markers={selectablePlaces}
-          nearbyPlaces={selectablePlaces.filter(place => !dismissedPoiIds.includes(place.id))}
+          nearbyPlaces={selectablePlaces.filter(place => place.approach !== 'passed' && !dismissedPoiIds.includes(place.id))}
           greeting={greeting && !driveView && identity.status === 'authenticated' ? t(greeting) : undefined}
           mapTarget={explicitTarget ? undefined : visibleMapTarget}
           vehicleCameraActive={focused && Boolean(sessionId)}

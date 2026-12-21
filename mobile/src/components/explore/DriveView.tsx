@@ -8,6 +8,7 @@ import type { ExploreNearbyPlace } from './ExploreHomeView';
 
 type DriveViewProps = {
   nearbyCount: number;
+  onOverview: () => void;
   candidate?: NonNullable<ReturnType<typeof drivePlace<ExploreNearbyPlace>>>;
   availability: StoryAvailabilityState;
   distance?: string;
@@ -28,7 +29,7 @@ const categoryIcon = {
 };
 
 export const DriveView = React.memo(function DriveView({
-  nearbyCount, candidate, availability, distance, direction, story, onDetails, onTellNow, onClear, onPause, onResume, onStop, onTranscript,
+  nearbyCount, onOverview, candidate, availability, distance, direction, story, onDetails, onTellNow, onClear, onPause, onResume, onStop, onTranscript,
 }: DriveViewProps) {
   const { t } = useAppTranslation();
   const { width, fontScale } = useWindowDimensions();
@@ -61,7 +62,11 @@ export const DriveView = React.memo(function DriveView({
   if (!candidate) {
     return (
       <View style={panelStyle}>
-        <Text style={styles.meta}>{nearbyCount ? t('walking.nearby') + ' · ' + nearbyCount : t('drive.ambient')}</Text>
+        {nearbyCount ? (
+          <Pressable accessibilityRole="button" hitSlop={12} onPress={onOverview}>
+            <Text style={styles.meta}>{t('walking.nearby')} · {nearbyCount}  ⤢</Text>
+          </Pressable>
+        ) : <Text style={styles.meta}>{t('drive.ambient')}</Text>}
       </View>
     );
   }

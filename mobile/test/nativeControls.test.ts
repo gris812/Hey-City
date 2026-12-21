@@ -5,7 +5,7 @@ import { explorePlaybackTarget, type StoryPlaybackIdentity } from '../src/presen
 import { selectionFailurePresentation, ExplicitStorySelection, type StoryChoice, type SelectionDependencies } from '../src/features/live/explicitStorySelection';
 import { readPreferences, persistPreferences } from '../src/context/preferenceStorage';
 import { createMeasurementFormatter } from '../src/localization/measurements';
-import { MapCameraController, nearestHeading, cameraReliability, markersInViewport, relativePoiDirection } from '../src/presentation/mapCamera';
+import { MapCameraController, nearestHeading, cameraReliability, markersInViewport, mapLabelIds, relativePoiDirection } from '../src/presentation/mapCamera';
 import { ExplorationWakeLock, shouldKeepExplorationAwake } from '../src/features/live/explorationWakeLock';
 import type { SelectedStoryResult } from '@heycity/shared';
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
@@ -205,8 +205,17 @@ function camera() {
     camera.follow();
     const restored = camera.updateVehicle(fix, 5500, frame)!;
     assert(restored.zoom && restored.zoom > view.zoom, 'follow returns toward road scale');
-    const far = new MapCameraController().updateVehicle(fix, 1000, {...frame, subject: {latitude: latitude + 1, longitude}});
-    assert.deepEqual(far, first, 'remote subject keeps road framing');
+    for (const subject of [{latitude:fix.latitude + 0.112, longitude}, {latitude:fix.latitude, longitude:longitude + 0.033}]) {
+      const far = camera.updateVehicle(fix, 6000, {...frame, subject}) ?? camera.updateVehicle(fix,6500,{...frame,subject});
+      assert(far?.center && far.altitude);
+      for (const point of [fix,subject]) {
+        const y = frame.height*(0.5-(point.latitude-far.center.latitude)*111320/(far.altitude/1.85));
+        const x = frame.width/2+(point.longitude-far.center.longitude)*111320*Math.cos(fix.latitude*Math.PI/180)*frame.height/(far.altitude/1.85);
+        assert(y > frame.top && y < frame.height-frame.bottom && x>0 && x<frame.width);
+      }
+    }
+    assert.deepEqual([...mapLabelIds([{id:'active',coordinate:fix},{id:'overlap',coordinate:fix}],
+      {...fix,latitudeDelta:0.1,longitudeDelta:0.1},390,760)], ['active']);
     const slow = new MapCameraController().updateVehicle({...fix, speedKmh: 10}, 1000, frame)!;
     assert(slow.zoom && slow.zoom > first.zoom, 'speed changes road scale');
   }

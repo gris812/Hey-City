@@ -22,7 +22,7 @@ import MapView, { Marker, type LatLng, type Region } from 'react-native-maps';
 import { useAppTranslation } from '../../localization';
 import { colors, radius, shadows, spacing, typography } from '../../theme';
 import type { ExploreHomeViewModel } from '../../presentation/liveForeground';
-import { MapCameraController, hasReliableMovementCourse, markersInViewport, relativePoiDirection, vehicleCameraTickMs, type VehicleCameraFix } from '../../presentation/mapCamera';
+import { MapCameraController, hasReliableMovementCourse, markersInViewport, mapLabelIds, relativePoiDirection, vehicleCameraTickMs, type VehicleCameraFix } from '../../presentation/mapCamera';
 import { DriveCompass } from './DriveCompass';
 import { DriveView } from './DriveView';
 import { nearbyPresentation, canOpenDriveDetails, type drivePlace, type driveStory } from '../../presentation/driveView';
@@ -39,6 +39,7 @@ export type ExploreHomeMarker = {
 export type ExploreNearbyPlace = ExploreHomeMarker & {
   distanceMeters: number;
   isAhead?: boolean;
+  approach?: 'ahead' | 'nearby' | 'approaching' | 'passed';
 };
 
 export type ExploreActiveTarget = ExploreNearbyPlace & {
@@ -170,7 +171,7 @@ export function ExploreHomeView({
   const [sheetHeight, setSheetHeight] = useState(0);
   const framedTarget = useRef<ExploreNearbyPlace | undefined>(undefined);
   useEffect(() => {
-    if (!mapReady || !sheetHeight || !mapTarget || !currentLocation || vehicleMode || framedTarget.current === mapTarget) return;
+    if (!camera.current.following || !mapReady || !sheetHeight || !mapTarget || !currentLocation || vehicleMode || framedTarget.current === mapTarget) return;
     framedTarget.current = mapTarget;
     camera.current.pan();
     setCameraVersion(value => value + 1);
@@ -184,10 +185,12 @@ export function ExploreHomeView({
   const highlightedPlace = storySubject ?? (vehicleStory ? undefined : driveCandidate?.place ?? mapTarget ?? activeTarget);
   const focus = storySubject?.coordinate ?? (!vehicleStory && driveCandidate?.relation === 'selected' ? driveCandidate.place.coordinate : undefined);
   const compassCourseKnown = camera.current.reliableCourse && hasReliableMovementCourse(gpsFix.current ?? motion, now);
+  const nextFeature = nearbyPlaces.find(p => p.isAhead && !['city','region'].includes(p.targetType ?? ''))?.coordinate;
   const viewportMarkers = markersInViewport(markers, viewport);
   const visibleMarkers = highlightedPlace
-    ? [...viewportMarkers.filter(marker => marker.id !== highlightedPlace.id), { ...highlightedPlace, selected: true }]
+    ? [{ ...highlightedPlace, selected: true }, ...viewportMarkers.filter(marker => marker.id !== highlightedPlace.id)]
     : viewportMarkers;
+  const labels = mapLabelIds(visibleMarkers, viewport, width, height);
   useEffect(() => {
     if (!appActive) return;
     const timer = setInterval(() => setNow(Date.now()), smoothVehicleCamera ? vehicleCameraTickMs : 1000);
@@ -199,11 +202,11 @@ export function ExploreHomeView({
     const time = Date.now();
     const command = smoothVehicleCamera
       ? camera.current.updateVehicle(gpsFix.current ?? motion ?? undefined, time, {
-          width, height, top: statusTop + 20, bottom: sheetHeight + 28, subject: focus,
+          width, height, top: statusTop + 20, bottom: sheetHeight + 28, subject: focus, nearby: nextFeature,
         })
       : camera.current.update(position, motion, time);
     if (command) mapRef.current?.animateCamera(command, { duration: smoothVehicleCamera ? 400 : 450 });
-  }, [mapReady, appActive, region.latitude, region.longitude, motion, now, cameraVersion, smoothVehicleCamera, width, height, statusTop, sheetHeight, focus?.latitude, focus?.longitude]);
+  }, [mapReady, appActive, region.latitude, region.longitude, motion, now, cameraVersion, smoothVehicleCamera, width, height, statusTop, sheetHeight, focus?.latitude, focus?.longitude, nextFeature?.latitude, nextFeature?.longitude, mapTarget, vehicleMode]);
   const changeCamera = (action: () => void) => { action(); setCameraVersion(value => value + 1); };
 
   const driveCandidatePlace = driveCandidate?.place;
@@ -276,16 +279,17 @@ export function ExploreHomeView({
             anchor={{ x: 0.5, y: 1 }}
             zIndex={highlightedPlace?.id === marker.id ? 2 : 1}
             onPress={() => {
-              if (storySubject || vehicleStory || (vehicleMode && !canOpenDriveDetails(motion, Date.now()))) {
+              if (vehicleMode && !canOpenDriveDetails(motion, Date.now())) {
                 setInspected(marker);
               } else onSelectPlace(marker);
             }}
           >
             <View style={styles.marker}>
-              {highlightedPlace?.id === marker.id && (
+              {labels.has(marker.id) && (
                 <Text style={styles.markerLabel} numberOfLines={2}>{marker.title}</Text>
               )}
-              <MapPin targetType={marker.targetType} selected={marker.id === highlightedPlace?.id} />
+              <MapPin targetType={marker.targetType} passed={marker.approach === 'passed'}
+                selected={marker.id === highlightedPlace?.id && (Boolean(storySubject) || !vehicleMode || driveCandidate?.relation !== 'ahead')} />
             </View>
           </Marker>
         ))}
@@ -294,7 +298,7 @@ export function ExploreHomeView({
       {label && !storyNotice && !statusMessage && (
         <View pointerEvents="none" style={[styles.inspection, { top: statusTop }]}>
           <Text numberOfLines={3} style={styles.markerLabel}>
-            {[label.title, Number.isFinite(label.distanceMeters) && measurements.distance(label.distanceMeters),
+            {[label.title, formatTargetType(label.targetType, locale), Number.isFinite(label.distanceMeters) && measurements.distance(label.distanceMeters),
               direction && t(`drive.direction.${direction}`)].filter(Boolean).join(' · ')}
           </Text>
         </View>
@@ -425,6 +429,13 @@ export function ExploreHomeView({
         <View pointerEvents="box-none" style={styles.driveDock} onLayout={event => setSheetHeight(event.nativeEvent.layout.height)}>
           <DriveView
             nearbyCount={nearby.count}
+            onOverview={() => {
+              if (storySubject || !nearbyPlaces.length) return;
+              changeCamera(() => camera.current.pan());
+              mapRef.current?.fitToCoordinates([...nearbyPlaces.map(place => place.coordinate), ...(currentLocation ? [currentLocation] : [])], {
+                edgePadding: {top: statusTop+86, bottom: sheetHeight+48, left: 54, right: 54}, animated: true,
+              });
+            }}
             candidate={driveCandidate}
             availability={driveCandidatePlace ? storyAvailabilityFor?.(driveCandidatePlace.id) ?? 'unknown' : 'unknown'}
             distance={driveSubject && Number.isFinite(driveSubject.distanceMeters) ? measurements.distance(driveSubject.distanceMeters) : undefined}
@@ -536,14 +547,16 @@ export function ExploreHomeView({
 
 function MapPin({
   targetType,
+  passed = false,
   selected = false,
   compact = false,
 }: {
   targetType?: string;
   selected?: boolean;
   compact?: boolean;
+  passed?: boolean;
 }) {
-  const accent = selected ? colors.primary : getTargetAccent(targetType);
+  const accent = selected ? colors.primary : passed ? '#69747D' : '#8357C5';
   return (
     <View style={[styles.pinWrap, compact && styles.pinWrapCompact]}>
       <View
