@@ -1,5 +1,6 @@
 import { openai } from '../config';
 import { recordUsage } from '../services/usage';
+import { GenerativeFailure } from './generativeProvider';
 import type {
   AITaskKind,
   GenerativeProvider,
@@ -41,7 +42,8 @@ export class OpenAIGenerativeProvider implements GenerativeProvider {
       }),
     });
     if (!response.ok) {
-      throw new Error(`OpenAI text error: ${response.status} ${(await response.text()).slice(0, 300)}`);
+      await response.body?.cancel().catch(() => undefined);
+      throw new GenerativeFailure(response.status === 429 ? 'rate_limit' : 'http');
     }
     const data = await response.json() as {
       output_text?: string;
@@ -68,7 +70,10 @@ export class OpenAIGenerativeProvider implements GenerativeProvider {
       metadata: { aiTask: request.task, provider: this.id },
     });
 
-    if (!text || (data.status && data.status !== 'completed')) throw new Error(`OpenAI returned incomplete narration${data.incomplete_details?.reason ? `: ${data.incomplete_details.reason}` : ''}`);
+    if (data.status && data.status !== 'completed') {
+      throw new GenerativeFailure(data.incomplete_details?.reason === 'max_output_tokens' ? 'output_limit' : 'incomplete');
+    }
+    if (!text) throw new GenerativeFailure('empty');
     return { text, providerId: this.id, model: openai.textModel, usage: { inputTokens, outputTokens, estimatedCostUsd } };
   }
 }

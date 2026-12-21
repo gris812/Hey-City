@@ -28,3 +28,10 @@ export interface GenerativeProvider {
   supports(task: AITaskKind): boolean;
   generate(request: GenerativeTaskRequest): Promise<GenerativeTaskResult>;
 }
+
+/** Safe to classify across providers. Never include a response body or the prompt. */
+export class GenerativeFailure extends Error {
+  constructor(readonly kind: 'output_limit' | 'incomplete' | 'empty' | 'rate_limit' | 'http') {
+    super('Text generation failed');
+  }
+}

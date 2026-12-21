@@ -1,4 +1,5 @@
 import type { NarrativePlan } from '@heycity/shared';
+import { GenerativeFailure } from '../ai/generativeProvider';
 import { AITaskRouter, createDefaultAITaskRouter } from '../ai/aiTaskRouter';
 import { aiRouting, narrativeV2, openai } from '../config';
 import { cacheGet, cacheSet, storyTextCacheKey } from './cache';
@@ -26,7 +27,9 @@ export interface NarrativeGenerationResult {
   cached: boolean;
 }
 
-export class NarrativeProviderFailure extends Error {}
+export class NarrativeProviderFailure extends Error {
+  constructor(message: string, readonly kind: GenerativeFailure['kind'] | 'failed' = 'failed') { super(message); }
+}
 
 export class NarrativeGenerator {
   constructor(private readonly router: AITaskRouter = createDefaultAITaskRouter()) {}
@@ -125,7 +128,8 @@ export class NarrativeGenerator {
       console.warn('Narrative provider unavailable; no source text will be spoken');
       // Never substitute raw English evidence or metadata for a generated story.
       if (error instanceof Error && error.name === 'TimeoutError') throw error;
-      throw new NarrativeProviderFailure(request.language === 'ru' ? 'Рассказ пока не готов. Попробуйте ещё раз.' : 'Story is not ready. Please try again.');
+      throw new NarrativeProviderFailure(request.language === 'ru' ? 'Рассказ пока не готов. Попробуйте ещё раз.' : 'Story is not ready. Please try again.',
+        error instanceof GenerativeFailure ? error.kind : 'failed');
     }
 
     validateStory(text, brief);

@@ -368,7 +368,7 @@ export function narrativeStageMetadata(event: NarrativeStageEvent): Record<strin
     out.tellLatencyMs = Math.max(0, Math.min(600000, Math.round(event.tellLatencyMs)));
   if(/^[a-f0-9]{40}$/.test(event.clientSha??''))out.clientSha=event.clientSha;
   if (/^audio_(missing|url_invalid|load_failed|status_failed|ended_before_start|pause_failed|resume_failed|unload_failed)$/.test(event.failure ?? '')) out.failure = event.failure;
-  if (event.stage === 'generation' && /^(qa_(empty|metadata|prompt|language|pattern|duration)|provider_(failed|timeout)|generation_internal)$/.test(event.failure ?? '')) out.failure = event.failure;
+  if (event.stage === 'generation' && isGenerationFailureCode(event.failure)) out.failure = event.failure;
   if (event.failureClass) out.failureClass = event.failureClass;
   return out;
 }
@@ -378,4 +378,8 @@ export async function recordNarrativeStage(event: NarrativeStageEvent,userId?:st
   } catch {
     console.warn('narrative_stage_telemetry_unavailable');
   }
+}
+
+export function isGenerationFailureCode(code: unknown): boolean {
+  return typeof code === 'string' && /^(qa_(empty|metadata|prompt|language|pattern|duration)|provider_(failed|timeout|rate_limit|output_limit|http|incomplete|empty)|generation_internal)$/.test(code);
 }
