@@ -1,3 +1,4 @@
+import { RouteChoice } from '../components/explore/RouteChoice';
 import { isStoryAutoSuppressed } from '../features/live/storyAvailabilityCache';
 import { explorePlaybackTarget } from '../presentation/livePresentation';
 import { returningGreeting } from '../context/appIdentity';
@@ -563,15 +564,8 @@ export function LiveScreen() {
     setSharePreviewState('ready');
     setSharePreviewOpen(true);
   };
-  const openPlaceInMaps = async (place: ExploreNearbyPlace) => {
-    const destination = `${place.coordinate.latitude},${place.coordinate.longitude}`;
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&destination_place_id=${encodeURIComponent(place.id)}`;
-    try {
-      await Linking.openURL(url);
-    } catch (_) {
-      Alert.alert(t('walking.mapsErrorTitle'), t('walking.mapsErrorBody'));
-    }
-  };
+  const canRoute = () => focused && (!driveView || canOpenDriveDetails(lastMotion, Date.now()));
+  const requestedRoute = !driveView && focused && !selectedExplorePlace && !liveOverlay && drive.navigationHandoff;
 
   useEffect(() => {
     if (!__DEV__) return;
@@ -1403,6 +1397,11 @@ export function LiveScreen() {
         onClose={closeForegroundOverlay}
       />
 
+      {requestedRoute && <Modal transparent visible animationType="slide" onRequestClose={drive.dismissNavigation}>
+        <View style={{flex:1,justifyContent:'flex-end',paddingBottom:insets.bottom}}>
+          <RouteChoice key={JSON.stringify(requestedRoute.destination)} action={requestedRoute} safe={canRoute} onClose={drive.dismissNavigation} />
+        </View>
+      </Modal>}
       <DiscoveryPlaceSheet
         visible={driveDetailsAllowed && Boolean(selectedExplorePlace)}
         bottomInset={insets.bottom}
@@ -1432,7 +1431,7 @@ export function LiveScreen() {
           ? () => selectStoryForPlace(selectedExplorePlace, 'long') : undefined}
         storyAvailability={selectedExplorePlace ? storyAvailabilityFor(selectedExplorePlace.id) : 'unknown'}
         vehicleMode={driveView}
-        onOpenMaps={(place) => void openPlaceInMaps(place)}
+        canRoute={canRoute}
         onOpenStory={() => { setSelectedExplorePlace(null); setMapTarget(undefined); }}
       />
 

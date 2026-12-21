@@ -23,6 +23,7 @@ module.exports = {
         googleMapsApiKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_IOS_KEY || '',
       },
       infoPlist: {
+        LSApplicationQueriesSchemes: ['comgooglemaps', 'waze', 'maps'],
         NSLocationWhenInUseUsageDescription: 'Нужна для рассказов о местах по пути.',
         NSLocationAlwaysAndWhenInUseUsageDescription: 'Для режима в авто при поездке.',
         NSMicrophoneUsageDescription: 'Нужен для разговора с гидом во время прогулки или поездки.',

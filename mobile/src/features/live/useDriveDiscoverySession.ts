@@ -1153,6 +1153,7 @@ export function useDriveDiscoverySession(input: {
     conversationResult,
     conversationMapActions,
     navigationHandoff,
+    dismissNavigation: () => setNavigationHandoff(null),
     realtimeVoiceState,
     activateRealtimeVoice,
     closeRealtimeVoiceSession,

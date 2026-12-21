@@ -1,3 +1,4 @@
+import { RouteChoice } from './RouteChoice';
 import { drivePlaceAction } from '../../presentation/driveView';
 import type { StoryAvailabilityState } from '@heycity/shared';
 import { useMeasurements } from '../../localization/useMeasurements';
@@ -30,7 +31,7 @@ export type DiscoveryPlaceSheetProps = {
   guideImage: ImageSourcePropType;
   hasActiveStory: boolean;
   onClose: () => void;
-  onOpenMaps: (place: ExploreNearbyPlace) => void;
+  canRoute: () => boolean;
   onOpenStory: () => void;
   onTellNow: () => void;
   onTellMore?: () => void;
@@ -47,7 +48,7 @@ export function DiscoveryPlaceSheet({
   guideImage,
   hasActiveStory,
   onClose,
-  onOpenMaps,
+  canRoute,
   onOpenStory,
   onTellNow,
   onTellMore,
@@ -57,6 +58,8 @@ export function DiscoveryPlaceSheet({
 }: DiscoveryPlaceSheetProps) {
   const { locale, t } = useAppTranslation();
   const measurements = useMeasurements();
+  const [routing,setRouting] = React.useState(false);
+  React.useEffect(()=>{ setRouting(false); },[visible,place?.id]);
   if (!place) return null;
 
   const accent = getTargetAccent(place.targetType);
@@ -72,6 +75,8 @@ export function DiscoveryPlaceSheet({
           onPress={onClose}
         />
         <View style={[styles.sheet, { paddingBottom: Math.max(spacing.md, bottomInset) }]}>
+          {routing && visible ? <RouteChoice key={place.id} safe={canRoute} onClose={()=>setRouting(false)}
+            action={{type:'navigation_handoff',destination:{id:place.id,name:place.title,...place.coordinate}}} /> : <>
           <View style={styles.handle} />
 
           {!vehicleMode && <View style={styles.hero}>
@@ -147,10 +152,11 @@ export function DiscoveryPlaceSheet({
             {onPin && !vehicleMode && <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={onPin}>
               <Text style={styles.secondaryButtonText}>{t('walking.pinPlace')}</Text>
             </TouchableOpacity>}
-            <TouchableOpacity style={styles.secondaryButton} onPress={() => onOpenMaps(place)}>
+            <TouchableOpacity style={styles.secondaryButton} onPress={() => setRouting(true)}>
               <Text style={styles.secondaryButtonText}>{t('walking.openInMaps')}</Text>
             </TouchableOpacity>
           </View>
+          </>}
         </View>
       </View>
     </Modal>
