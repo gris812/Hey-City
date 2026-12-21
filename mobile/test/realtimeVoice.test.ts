@@ -80,19 +80,59 @@ async function run() {
   codec.configure({ providerId: 'openai_realtime', generation: 4 });
   codec.decode(JSON.stringify({ type: 'input_audio_buffer.speech_started' }));
   codec.decode(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'voice-latency', transcript: 'coffee' }));
+  const request = (voiceTurnId:string) => JSON.parse(codec.encodeCommand({
+    type:'speak_grounded_answer', voiceTurnId, text:'test', renderingInstructions:'exact',
+  }) as string).response.metadata;
+  const created = (id:string,metadata:unknown) => codec.decode(JSON.stringify({type:'response.created',response:{id,metadata}}));
+  const old = request('cancelled');
+  codec.encodeCommand({type:'cancel_response'});
+  const metadata = request('voice-latency');
+  assert.equal(created('old',old),null);
+  assert.equal(created('current',metadata)?.type,'response_started');
+  assert.equal(codec.decode(JSON.stringify({type:'response.done',response:{id:'old'}})),null);
   now = 1_275;
-  codec.decode(JSON.stringify({ type: 'response.audio.delta', delta: 'audio' }));
+  codec.decode(JSON.stringify({ type: 'response.audio.delta', response_id:'current',delta: 'audio' }));
   now = 1_500;
-  codec.decode(JSON.stringify({ type: 'response.output_audio.delta', delta: 'later-audio' }));
+  codec.decode(JSON.stringify({ type: 'response.output_audio.delta', response_id:'current',delta: 'later-audio' }));
   const completedEvent = codec.decode(JSON.stringify({
     type: 'response.done',
-    response: { usage: { input_token_details: { audio_tokens: 12 }, output_token_details: { audio_tokens: 8 } } },
+    response: { id:'current', usage: { input_token_details: { audio_tokens: 12 }, output_token_details: { audio_tokens: 8 } } },
   }));
   assert.equal(completedEvent?.type, 'response_completed');
   if (completedEvent?.type === 'response_completed') {
     assert.equal(completedEvent.usage?.firstAudioLatencyMs, 275, 'first audio latency uses the first provider audio delta');
   }
 
+  for (const stage of ['offer','capture','remote'] as const) {
+    const events:string[] = [];
+    const pending = new FakeTransport(events);
+    let release!:()=>void;
+    const gate = new Promise<void>(resolve=>{ release=resolve; });
+    if (stage==='offer') pending.createClientOffer = async()=>{ await gate; return 'late offer'; };
+    if (stage==='capture') pending.startCapture = async()=>{ await gate; events.push('late-start'); };
+    const client = new RealtimeVoiceClientSession({
+      sessionId:'test',transport:pending,interruptInitialStory:async()=>true,
+      connect:async()=>({sessionId:'test',providerId:'deterministic',generation:1,state:'ready',connection}),
+      submitTurn:async()=>({accepted:false,generation:1,state:'closed'}),
+      bargeIn:async()=>({generation:1,state:'closed'}),closeRemote:async()=>{},
+      onGroundedResult:()=>{},onAnswerComplete:()=>{},onClosed:()=>{events.push('resume');},
+    });
+    const activating = client.activate();
+    for(let i=0;i<10;i++) await settle();
+    if (stage==='remote') {
+      assert(await activating);
+      pending.emit({type:'closed'});
+      for(let i=0;i<10;i++) await settle();
+    } else {
+      await client.dispose();
+      release();
+      assert.equal(await activating,false);
+    }
+    assert.equal(client.getState(),'closed');
+    assert.equal(events.filter(x=>x==='resume').length,1);
+    if(stage==='offer') assert(!events.includes('connect'));
+    if(stage==='capture') assert(events.lastIndexOf('capture:stop')>events.indexOf('late-start'));
+  }
   await testFailClosedActivationRecovery();
   await testBootstrapFailureRecovery();
   await testPermissionFailureRecovery();

@@ -86,6 +86,7 @@ export interface RealtimeVoiceClientDependencies {
   onGroundedResult(result: ConversationTurnResult): void;
   onAnswerComplete(result: ConversationTurnResult): Promise<void> | void;
   playFallbackAudio?(audioUrl: string): Promise<void>;
+  stopFallbackAudio?(): Promise<void>;
   onStateChange?(state: RealtimeVoiceClientState): void;
   onClosed?(): Promise<void> | void;
   onBenchmarkEvent?(event: RealtimeVoiceBenchmarkEvent): void;
@@ -111,6 +112,11 @@ export class RealtimeVoiceClientSession {
   private pending?: { generation: number; voiceTurnId: string; result: ConversationTurnResult };
   private disposed = false;
   private activationAttempts = 0;
+  private lifecycle = 0;
+
+  private live(ticket:number) {
+    return !this.disposed && ticket === this.lifecycle;
+  }
 
   constructor(deps: RealtimeVoiceClientDependencies) {
     this.deps = deps;
@@ -127,15 +133,19 @@ export class RealtimeVoiceClientSession {
     if (this.state !== 'closed') return Promise.resolve(true);
     this.observe('talk_tap');
     this.activationAttempts += 1;
-    this.activation = this.open().finally(() => { this.activation = undefined; });
+    this.activation = this.open(++this.lifecycle).finally(() => { this.activation = undefined; });
     return this.activation;
   }
 
-  private async open(): Promise<boolean> {
+  private async open(ticket:number): Promise<boolean> {
     this.setState('connecting');
     try {
       if (!this.storyInterrupted) {
         const interrupted = await this.deps.interruptInitialStory(() => this.observe('local_story_paused'));
+        if (!this.live(ticket)) {
+          if (interrupted) await this.deps.onClosed?.();
+          return false;
+        }
         if (!interrupted) {
           throw new Error('story_interruption_failed');
         }
@@ -144,12 +154,17 @@ export class RealtimeVoiceClientSession {
 
       this.observe('realtime_connect_start');
       const clientSdp = await this.deps.transport.createClientOffer?.();
+      if (!this.live(ticket)) return false;
       const bootstrap = await this.deps.connect({
         transport: this.deps.transport.kind,
         ...(clientSdp ? { clientSdp } : {}),
         ...(this.deps.benchmarkProvider ? { benchmarkProvider: this.deps.benchmarkProvider } : {}),
       });
-      if (bootstrap.sessionId !== this.deps.sessionId || Date.parse(bootstrap.connection.expiresAt) <= Date.now()) {
+      if (!this.live(ticket)) {
+        await this.deps.closeRemote().catch(()=>{});
+        return false;
+      }
+      if (bootstrap.sessionId !== this.deps.sessionId || !(Date.parse(bootstrap.connection.expiresAt) > Date.now())) {
         throw new Error('invalid_realtime_connection');
       }
       this.generation = bootstrap.generation;
@@ -159,41 +174,33 @@ export class RealtimeVoiceClientSession {
         generation: bootstrap.generation,
       });
       this.unsubscribe?.();
-      this.unsubscribe = this.deps.transport.onEvent((event) => { void this.handleEvent(event); });
+      this.unsubscribe = this.deps.transport.onEvent((event) => { if (this.live(ticket)) void this.handleEvent(event).catch(() => { if (this.live(ticket)) void this.close(); }); });
       await this.deps.transport.connect(bootstrap.connection);
+      if (!this.live(ticket)) return false;
       this.observe('realtime_ready', { model: bootstrap.connection.model });
       if (this.activationAttempts > 1) this.observe('reconnect_ready');
       await this.deps.transport.startCapture();
+      if (!this.live(ticket)) {
+        await this.deps.transport.stopCapture().catch(()=>{});
+        return false;
+      }
       this.setState('listening');
       this.resetInactivityTimer();
       return true;
     } catch (error) {
+      if (!this.live(ticket)) return false;
       this.setState(isPermissionError(error) ? 'permission_error' : 'error');
-      await this.failClosedActivation();
+      await this.close();
       return false;
     }
   }
 
-  /**
-   * A failed activation is a completed, closed attempt. Invalidate callbacks
-   * before asynchronous cleanup, then resume the exact suspended M3 moment.
-   */
-  private async failClosedActivation(): Promise<void> {
-    const shouldResumeStory = this.storyInterrupted;
-    this.storyInterrupted = false;
-    this.providerId = undefined;
-    this.invalidate();
-    this.setState('closed');
-    this.observe('session_close');
-    await this.deps.transport.stopCapture().catch(() => {});
-    await Promise.allSettled([this.deps.transport.close(), this.deps.closeRemote()]);
-    if (shouldResumeStory) await this.deps.onClosed?.();
-  }
-
   private async handleEvent(event: RealtimeClientEvent): Promise<void> {
     if (this.disposed || this.state === 'closed') return;
+    const ticket = this.lifecycle;
     this.resetInactivityTimer();
     if (event.type === 'state') {
+      if (event.state === 'closed') { await this.close(); return; }
       this.setState(event.state);
       return;
     }
@@ -202,13 +209,14 @@ export class RealtimeVoiceClientSession {
       if (this.state === 'speaking' || this.state === 'processing') await this.interruptForBargeIn();
       else if (this.state === 'idle_window' && !this.storyInterrupted) {
         const interrupted = await this.deps.interruptInitialStory(() => this.observe('local_story_paused')).catch(() => false);
+        if (!this.live(ticket)) return;
         if (!interrupted) {
-          this.setState('error');
+          await this.close();
           return;
         }
         this.storyInterrupted = true;
       }
-      this.setState('listening');
+      if (this.live(ticket)) this.setState('listening');
       return;
     }
     if (event.type === 'speech_ended') {
@@ -222,7 +230,7 @@ export class RealtimeVoiceClientSession {
       return;
     }
     if (event.type === 'response_started') {
-      if (event.generation !== this.generation) return;
+      if (event.generation !== this.generation || this.pending?.voiceTurnId !== event.voiceTurnId) return;
       this.setState('speaking');
       return;
     }
@@ -246,25 +254,29 @@ export class RealtimeVoiceClientSession {
       if (event.usage && this.deps.reportUsage) {
         await this.deps.reportUsage({ ...event.usage, generation: event.generation }).catch(() => {});
       }
+      if (!this.live(ticket) || pending.generation !== this.generation) return;
       await this.deps.onAnswerComplete(pending.result);
+      if (!this.live(ticket) || pending.generation !== this.generation) return;
       this.storyInterrupted = pending.result.resume.action !== 'resume_existing';
       this.setState('idle_window');
       return;
     }
-    if (event.type === 'closed') {
-      this.invalidate();
-      this.setState('closed');
-      return;
-    }
-    if (event.type === 'error') this.setState('error');
+    if (event.type === 'closed' || event.type === 'error') await this.close();
   }
 
   private async forwardFinalTurn(turn: RealtimeUserTurn): Promise<void> {
+    const ticket = this.lifecycle;
     const expectedGeneration = this.generation;
     this.setState('processing');
     this.observe('m3_turn_start', { voiceTurnId: turn.voiceTurnId });
     const response = await this.deps.submitTurn(turn).catch(() => null);
-    if (!response?.accepted || this.disposed || expectedGeneration !== this.generation) return;
+    if (!this.live(ticket) || expectedGeneration !== this.generation) return;
+    if (!response) { await this.close(); return; }
+    if (!response.accepted) {
+      if (response.state === 'closed') await this.close();
+      else this.setState('listening');
+      return;
+    }
     this.generation = response.generation;
     this.deps.transport.configureSession?.({
       providerId: turn.providerId,
@@ -278,18 +290,26 @@ export class RealtimeVoiceClientSession {
       this.observe('provider_response_requested', { voiceTurnId: turn.voiceTurnId });
       await this.deps.transport.applyCommands(response.commands);
     } catch {
+      if (!this.live(ticket) || response.generation !== this.generation) return;
       fallbackAudioUrl = (await this.deps.requestFallback?.({
         generation: response.generation,
         voiceTurnId: turn.voiceTurnId,
       }).catch(() => undefined))?.audioUrl;
+      if (!fallbackAudioUrl && this.live(ticket) && response.generation === this.generation) {
+        await this.close();
+        return;
+      }
     }
+    if (!this.live(ticket) || response.generation !== this.generation) return;
     if (fallbackAudioUrl && this.deps.playFallbackAudio) {
       const fallbackGeneration = response.generation;
       await this.deps.playFallbackAudio(fallbackAudioUrl).catch(() => {});
       if (this.pending?.generation !== fallbackGeneration || fallbackGeneration !== this.generation) return;
       const pending = this.pending;
       this.pending = undefined;
+      if (!this.live(ticket) || pending.generation !== this.generation) return;
       await this.deps.onAnswerComplete(pending.result);
+      if (!this.live(ticket) || pending.generation !== this.generation) return;
       this.storyInterrupted = pending.result.resume.action !== 'resume_existing';
       this.setState('idle_window');
     }
@@ -297,13 +317,17 @@ export class RealtimeVoiceClientSession {
 
   async interruptForBargeIn(): Promise<void> {
     if (this.disposed || this.state === 'closed') return;
+    const ticket = this.lifecycle;
     // Invalidate local output before awaiting the server cancellation.
     this.generation += 1;
     this.pending = undefined;
     this.observe('barge_in_detected');
+    if (this.deps.stopFallbackAudio) await this.deps.stopFallbackAudio().catch(()=>{});
     await this.deps.transport.interruptOutput().catch(() => {});
+    if (!this.live(ticket)) return;
     this.observe('old_output_stopped');
     const result = await this.deps.bargeIn().catch(() => null);
+    if (!this.live(ticket)) return;
     if (result) {
       this.generation = Math.max(this.generation, result.generation);
       this.deps.transport.configureSession?.({
@@ -312,11 +336,11 @@ export class RealtimeVoiceClientSession {
       });
       if (result.commands?.length) await this.deps.transport.applyCommands(result.commands).catch(() => {});
     }
-    this.setState('listening');
+    if (this.live(ticket)) this.setState('listening');
   }
 
   async close(): Promise<void> {
-    if (this.state === 'closed' && !this.activation) return;
+    if (this.state === 'closed') return;
     const shouldResumeStory = this.storyInterrupted;
     this.storyInterrupted = false;
     this.providerId = undefined;
@@ -325,6 +349,7 @@ export class RealtimeVoiceClientSession {
     // native/network cleanup is still awaiting completion.
     this.setState('closed');
     this.observe('session_close');
+    if (this.deps.stopFallbackAudio) await this.deps.stopFallbackAudio().catch(()=>{});
     await this.deps.transport.stopCapture().catch(() => {});
     await Promise.allSettled([this.deps.transport.close(), this.deps.closeRemote()]);
     if (shouldResumeStory) await this.deps.onClosed?.();
@@ -336,6 +361,7 @@ export class RealtimeVoiceClientSession {
   }
 
   private invalidate(): void {
+    ++this.lifecycle;
     this.generation += 1;
     this.pending = undefined;
     this.unsubscribe?.();
