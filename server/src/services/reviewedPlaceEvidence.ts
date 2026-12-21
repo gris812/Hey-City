@@ -4,6 +4,59 @@ import { distanceMeters } from './geo';
 
 const reviewedPlaces = [
   {
+    providerId: 'ChIJ4UTSEwDh0YARQ1D7qR6DuJI', names: ['Topock Railroad Water Tower'],
+    latitude: 34.717847, longitude: -114.483427, radiusMeters: 120, category: 'historical_landmark',
+    source: 'USGS · Scientific Investigations Map 3236',
+    url: 'https://pubs.usgs.gov/sim/3236/sim3236_pamphlet.pdf#page=10',
+    facts: ['The historic water tower above the tracks at Topock belonged to the Santa Fe Railroad.'],
+    additionalSource: {
+      source: 'The Route 66 · Topock', url: 'https://www.theroute-66.com/topock.html',
+      facts: [
+        'The railroad built the water tower in 1908 to store water for steam locomotives.',
+        'A Route 66 emblem was painted on the railroad water tower.',
+        'The cylindrical tank has a conical roof and stood beside a small railway depot.',
+      ],
+    },
+  },
+  {
+    providerId: 'ChIJSR2MiIV8xIARLjqsmKuk5eA', names: ['Mojave River Valley Museum'],
+    latitude: 34.8878753, longitude: -117.0238005, radiusMeters: 150, category: 'museum',
+    source: 'Mojave River Valley Museum · History', url: 'https://mrvmuseum.org/about/',
+    facts: [
+      'The Barstow Women’s Club marked the future museum site with a monument and laid paths and walls of local rock.',
+      'In 1966 residents built a museum just 20 by 30 feet as a chapter of the San Bernardino County Museum Association.',
+      'Three Barstow service clubs organized a community barbecue to raise funds for the museum building.',
+    ],
+    additionalSource: {
+      source: 'Mojave River Valley Museum · Archives', url: 'https://mrvmuseum.org/',
+      facts: [
+        'The museum preserves the cultural, scientific and historical heritage of the Mojave Desert.',
+        'Its archive includes local newspapers going back to 1911 and more than twenty thousand photographs.',
+        'Exhibits connect the Mojave River Valley’s mining and railway history with the space program.',
+      ],
+    },
+  },
+  {
+    providerId: 'ChIJ5WNttYZ-xIARRGSsXxRQ7AU', names: ['California Welcome Center'],
+    latitude: 34.8472185, longitude: -117.0849165, radiusMeters: 180, category: 'visitor_center',
+    source: 'Visit California · Barstow', url: 'https://www.visitcalifornia.com/welcome-centers/california-welcome-center-barstow/',
+    facts: [
+      'The Barstow welcome center serves travelers crossing the Mojave between Los Angeles and Las Vegas.',
+      'Barstow connects Interstate 15 and Interstate 40 with historic Route 66.',
+      'Visit California highlights the Mojave National Preserve and Joshua Tree National Park as regional destinations for travelers through Barstow.',
+    ],
+  },
+  {
+    providerId: 'ChIJ59Xo7BAwnIgRjVbFvSYkmz8', names: ['INFINITY Science Center'],
+    latitude: 30.319, longitude: -89.607, radiusMeters: 750, category: 'museum',
+    source: 'NASA · Stennis', url: 'https://www.nasa.gov/wp-content/uploads/2015/05/november_lagniappe_0.pdf#page=14',
+    facts: [
+      'INFINITY Science Center became the official visitor center for NASA’s Stennis Space Center.',
+      'The Apollo 4 capsule was moved to INFINITY Science Center for exhibition.',
+      'The Apollo 4 mission tested the three-stage Saturn V rocket before later flights.',
+    ],
+  },
+  {
     providerId: 'ChIJoXUJf9qanocRjtlwds8HmXI',
     names: ['Heartland Museum of Military Vehicles'],
     latitude: 40.742835,

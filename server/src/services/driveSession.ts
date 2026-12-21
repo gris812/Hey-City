@@ -14,8 +14,10 @@ import { resolveStoryDiscoveries } from './storyDiscoveries';
 import { randomUUID } from 'node:crypto';
 import { storyPreparation, discoveryConfig, driveDiscovery, poi, aheadDiscovery as discoverySettings, journeyMemory } from '../config';
 import { cachedDiscoveryKnowledge, discoveryEvidence } from './discoveryKnowledge';
-import { selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
-import { EvidenceBundle, verifiedItems, InsufficientEvidenceError, normalizeEvidence, publicAttribution, specificCallbackTopics, storyAvailability } from './evidence';
+import { isCityNarrativeCategory } from '../policies/narrativeDepthPolicy';
+import { aheadDiscoveryRankingPolicy as ranking } from '../policies/discoveryRankingPolicy';
+import type { DiscoveryCandidate } from '@heycity/shared';
+import { EvidenceBundle, InsufficientEvidenceError, normalizeEvidence, publicAttribution, specificCallbackTopics, storyAvailability } from './evidence';
 import type { StoryContinuationState } from './storyBrief';
 import type { DiscoveryCandidate as StoryCandidate } from './driveDecision';
 import { NearbyPlace } from './googlePlaces';
@@ -83,6 +85,7 @@ export interface DriveSession {
   areaAnchor?: { latitude: number; longitude: number };
   spokenProviderIds?: Set<string>;
   knowledgeOffset?: number;
+  failedUntil?: Map<string, number>;
   pendingMode?: DiscoveryMode;
   pendingModeSamples: number;
   lastModeObservationAt?: number;
@@ -320,21 +323,41 @@ export async function pingSession(
     session.journeyState.updateArea({source:'unknown'}, at);
     session.areaAnchor = undefined;
   }
-  const narrativeCandidates = aheadDiscovery.topCandidates.filter(candidate =>
-    (activeMode !== 'vehicle' || candidate.isAhead) && !dismissedPoiIds.has(candidate.providerId) &&
-    !session.spokenProviderIds?.has(candidate.providerId));
-  const ranked = await Promise.all(narrativeCandidates.map(async candidate => {
-    const evidence = (await cachedDiscoveryKnowledge(candidate).catch(() => null))?.evidence;
-    const depth = evidence && selectNarrativeDepth(candidate.targetType, verifiedItems(evidence));
-    return { candidate, evidenceReady: !!evidence && storyAvailability(evidence).short, richCity: depth && depth.scale === 'city' ? depth.targetDurationSec : 0 };
-  }));
-  if (activeMode === 'vehicle') ranked.sort((a, b) => b.richCity - a.richCity);
+  const leadTimeSec = session.params.leadTimeMin * 60;
+  const speed = Math.max(speedKmh / 3.6, 1);
+  const isArea = (c: DiscoveryCandidate) => c.targetType === 'city' && !c.projectedSettlement &&
+    c.distanceMeters <= discoverySettings.cityContextRadiusMeters;
+  const inWindow = (c: DiscoveryCandidate) => isArea(c) || c.distanceMeters <= driveDiscovery.fallbackDistanceM ||
+    c.distanceMeters / speed <= leadTimeSec;
+  const vehicle = activeMode === 'vehicle';
+  for (const [id, until] of session.failedUntil ?? []) if (until <= now) session.failedUntil!.delete(id);
+  // A local marker outside the five ranked cards is still eligible for audio.
+  const pool = new Map<string,DiscoveryCandidate>();
+  for (const c of aheadDiscovery.topCandidates) pool.set(c.providerId,c);
+  for (const c of aheadDiscovery.nearbyCandidates ?? []) {
+    if (!pool.has(c.providerId) && !isCityNarrativeCategory(c.targetType) && c.isAhead && inWindow(c) &&
+        aheadDiscovery.decision.type === 'target_selected') pool.set(c.providerId,c);
+  }
+  const narrativeCandidates = [...pool.values()].filter(c =>
+    (c.approach !== 'passed' || isArea(c)) && !dismissedPoiIds.has(c.providerId) &&
+    !session.spokenProviderIds?.has(c.providerId) && !session.failedUntil?.has(c.providerId));
+  const ranked = (await Promise.all(narrativeCandidates.map(async candidate => {
+    const cached = await cachedDiscoveryKnowledge(candidate).catch(() => null);
+    const ready = !!cached?.evidence && storyAvailability(cached.evidence).short;
+    const local = !isCityNarrativeCategory(candidate.targetType);
+    const eta = candidate.distanceMeters / speed;
+    return { candidate, ready, local, blocked: !!cached && !ready,
+      viable: !vehicle || !local || eta >= ranking.preparationSeconds };
+  }))).filter(item => !item.blocked);
+  // Prefer relevant nearby features with enough runway. Never enlarge the lookup budget.
+  if (vehicle) ranked.sort((a,b) =>
+    Number(inWindow(b.candidate)) - Number(inWindow(a.candidate)) ||
+    Number(b.local && b.viable) - Number(a.local && a.viable) ||
+    Number(b.ready) - Number(a.ready) ||
+    Number(isArea(b.candidate)) - Number(isArea(a.candidate)));
   const rankedCandidates = ranked.map(item => item.candidate);
-  const target = rankedCandidates[0];
-  const suggested = ranked.find(({ candidate, evidenceReady }) => evidenceReady &&
-    (candidate.distanceMeters <= driveDiscovery.fallbackDistanceM ||
-      candidate.distanceMeters / Math.max(speedKmh / 3.6, 1) <= session.params.leadTimeMin * 60 ||
-      (candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters)))?.candidate;
+  const target = rankedCandidates.find(c => c.approach !== 'passed');
+  const suggested = ranked.find(({candidate,ready}) => ready && candidate.approach !== 'passed' && inWindow(candidate))?.candidate;
   if (storyPreparationEnabledFor(session.userId) && target && !forceAheadRefresh && !dismissedPoiIds.has(target.providerId) &&
       session.experienceOffer?.poiId !== target.providerId &&
       (session.experienceOffers ?? 0) < storyPreparation.sessionOffers) {
@@ -380,7 +403,6 @@ export async function pingSession(
     };
   }
 
-  const leadTimeSec = session.params.leadTimeMin * 60;
   const localCandidates = await Promise.all(
     findLocalPoiCandidates({
       lat,
@@ -410,31 +432,28 @@ export async function pingSession(
       (!session.lastStoryStartedAt || now - session.lastStoryStartedAt >= discoveryConfig.discoveryCooldownSeconds * 1000)) {
     const offset = session.knowledgeOffset ?? 0;
     const pendingKnowledge = [...live.slice(offset), ...live.slice(0, offset)];
-    if (activeMode === 'vehicle') pendingKnowledge.sort((a, b) =>
-      Number(b.targetType === 'city') - Number(a.targetType === 'city'));
-    let attempts = 0;
+    const proven = ranked.find(item => item.ready && item.viable && item.local && inWindow(item.candidate));
+    if (proven && vehicle) pendingKnowledge.unshift(...pendingKnowledge.splice(pendingKnowledge.indexOf(proven.candidate), 1));
     const eligible: typeof live = [];
     for (const candidate of pendingKnowledge) {
-      if (session.spokenProviderIds?.has(candidate.providerId) || await wasPoiListenedRecently(userId, candidate.providerId, poi.repeatCooldownHours)) continue;
-      const isCityContext = candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters;
-      const eta = candidate.distanceMeters / Math.max(speedKmh / 3.6, 1);
-      if (!isCityContext && candidate.distanceMeters > driveDiscovery.fallbackDistanceM && eta > leadTimeSec) continue;
-      if (attempts++ >= discoverySettings.knowledgeCandidateLimit) break;
+      if (!inWindow(candidate) || await wasPoiListenedRecently(userId, candidate.providerId, poi.repeatCooldownHours)) continue;
       eligible.push(candidate);
     }
-    // Start the bounded free knowledge lookups together, retain deterministic priority.
-    const evaluated = await Promise.all(eligible.map(async candidate => {
-      const evidence = await discoveryEvidence(candidate);
-      const depth = evidence && selectNarrativeDepth(candidate.targetType, verifiedItems(evidence));
-      return { candidate, evidence, richCity: depth && depth.scale === 'city' ? depth.targetDurationSec : 0 };
-    }));
-    if (activeMode === 'vehicle') evaluated.sort((a, b) => b.richCity - a.richCity);
+    const limit = discoverySettings.knowledgeCandidateLimit;
+    const shortlist = eligible.slice(0,limit);
+    const area = eligible.find(isArea);
+    if (vehicle && limit > 1 && area && !shortlist.includes(area)) shortlist.splice(-1,1,area);
+    const evaluated = await Promise.all(shortlist.map(async candidate => ({
+      candidate, evidence: await discoveryEvidence(candidate).catch(() => null),
+    })));
+    // Rotation spreads lookups across misses, never overrides actual relevance.
+    evaluated.sort((a,b) => live.indexOf(a.candidate) - live.indexOf(b.candidate));
     const next = evaluated.find(({ evidence }) => evidence && storyAvailability(evidence).short);
-    const last = next?.candidate ?? eligible.at(-1);
-    if (last) session.knowledgeOffset = (live.indexOf(last) + 1) % Math.max(1, live.length);
+    const last = next?.candidate ?? shortlist.filter(c => !isArea(c)).at(-1) ?? shortlist.at(-1);
+    if (last) session.knowledgeOffset = next ? 0 : (live.indexOf(last) + 1) % Math.max(1, live.length);
     if (next?.evidence) {
       const { candidate, evidence } = next;
-      const cityNearby = candidate.targetType === 'city' && candidate.distanceMeters <= discoverySettings.cityContextRadiusMeters;
+      const cityNearby = isArea(candidate);
       evidenceByPoi.set(candidate.providerId, evidence);
       storyCandidates.push({ poiId: candidate.providerId, placeName: candidate.name,
         distanceMeters: cityNearby ? 0 : candidate.distanceMeters,
@@ -516,7 +535,10 @@ export async function pingSession(
     if (request.signal.aborted || sessions.get(sessionId) !== session || session.storyRequest !== request)
       return {nextAction:'NONE',mode:activeMode,speedKmh,aheadDiscovery,
         decision:{type:'hold',reason:'already_listening'}};
-    throw error;
+    // A temporary failure belongs to this POI only. Keep the map and session live.
+    (session.failedUntil ??= new Map()).set(decision.poiId, now + discoverySettings.providerErrorBackoffSeconds * 1000);
+    return {nextAction:'NONE',mode:activeMode,speedKmh,aheadDiscovery,
+      decision:{type:'hold',reason:'no_candidate'}};
   } finally {
     if (session.storyRequest === request) {
       session.storyRequest = undefined;

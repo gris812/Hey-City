@@ -141,7 +141,8 @@ export async function pingSessionHandler(req: AuthRequest, res: Response): Promi
   );
 
   const decision = result.aheadDiscovery?.decision;
-  const suggested = result.aheadDiscovery?.topCandidates.find(place => place.providerId === result.suggestedPoiId);
+  const suggested = [...(result.aheadDiscovery?.topCandidates ?? []), ...(result.aheadDiscovery?.nearbyCandidates ?? [])]
+    .find(place => place.providerId === result.suggestedPoiId);
   const hintTarget = suggested ?? (decision?.type === 'target_selected' ? decision.target : undefined);
   const storyEvidenceHint = hintTarget ? await cachedStoryEvidenceHint(hintTarget).catch(() => undefined) : undefined;
   const preparedAudio = hintTarget ? await preparedAudioHint(session, hintTarget.providerId) : undefined;

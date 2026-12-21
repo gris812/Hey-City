@@ -69,6 +69,8 @@ export interface DiscoveryCandidate extends CandidateGeometry {
   importanceScore?: number;
   /** Anticipated locality; does not establish that the user entered it. */
   projectedSettlement?: true;
+  /** Geometry only. An explicit pin or playing subject stays owned by the client. */
+  approach?: 'ahead' | 'approaching' | 'passed' | 'nearby';
 }
 
 export type AheadDiscoveryDecision =

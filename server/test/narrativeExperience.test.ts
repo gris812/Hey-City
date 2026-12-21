@@ -58,10 +58,10 @@ function cityDepth() {
 
 async function run() {
   cityDepth();
-  const blade = reviewedPlaceEvidence(fieldEntities()[5].candidate)!;
+  const blade = reviewedPlaceEvidence(fieldEntities().find(x=>x.candidate.name.startsWith('Siemens B45'))!.candidate)!;
   assert.equal(blade.items.length, 4);
   assert(blade.items.some(item => item.claim.includes('David B. Dahlquist')));
-  const museum = fieldEntities()[0].candidate;
+  const museum = fieldEntities().find(x=>x.candidate.name.startsWith('Heartland'))!.candidate;
   const reviewed = reviewedPlaceEvidence(museum)!;
   assert(!reviewedPlaceEvidence({...museum, latitude: museum.latitude + 1}));
   assert(!reviewedPlaceEvidence({...museum, providerId: 'same-name-neighbor'}));

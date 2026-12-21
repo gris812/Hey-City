@@ -43,3 +43,5 @@ export function narrativeAngle(input: { continuation: boolean; city: boolean; ca
     : input.guideId === 'arthur' ? 'Historical or architectural meaning of a precise detail' : 'A human-scale reveal connecting past and present';
   return `${angle}; category=${input.category}; theme=${input.themeTags.join(',') || 'mixed'}`;
 }
+
+export const vehicleWordFraction = 0.82;

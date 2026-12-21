@@ -179,7 +179,7 @@ export async function retrieveDiscoveryKnowledge(candidate: DiscoveryCandidate, 
       key,
       result,
       result.evidence && storyAvailability(result.evidence).short
-        ? aheadDiscovery.knowledgeCacheSeconds
+        ? evidenceLifetime(result.evidence)
         : Math.min(300, aheadDiscovery.providerErrorBackoffSeconds),
     );
     return result;
@@ -568,4 +568,10 @@ export async function discoveryStorySeed(
 ): Promise<string | null> {
   const evidence = await discoveryEvidence(candidate);
   return evidence ? evidence.items.map((item) => item.claim).join(' ') : null;
+}
+
+export function evidenceLifetime(evidence: EvidenceBundle): number {
+  return evidence.items.some(item => knowledgePolicy.currentFacts.test(item.claim))
+    ? Math.min(knowledgePolicy.currentFactsSeconds, aheadDiscovery.knowledgeCacheSeconds)
+    : aheadDiscovery.knowledgeCacheSeconds;
 }

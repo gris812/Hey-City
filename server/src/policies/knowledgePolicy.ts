@@ -2,7 +2,10 @@ import { aheadDiscovery } from '../config';
 
 /** Mutable source policy. No discovery ranking or movement thresholds live here. */
 export const knowledgePolicy = {
-  version: 'knowledge-v5',
+  version: 'knowledge-v6',
+  // Dynamic operating details must not inherit the historical source lifetime.
+  currentFactsSeconds: 3600,
+  currentFacts: /\b(?:currently|today|opening hours|admission|tickets?|open daily|closed until|temporarily)\b/i,
   maxRequests: 8,
   sectionCategories: new Set(['museum', 'visitor_center', 'university', 'cultural_landmark', 'historical_landmark',
     'monument', 'park', 'state_park', 'national_park']),

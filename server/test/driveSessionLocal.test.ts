@@ -1,3 +1,6 @@
+import { fieldEntities } from './narrativeBenchmark';
+import { reviewedPlaceEvidence } from '../src/services/reviewedPlaceEvidence';
+import { narrativeStageMetadata } from '../src/services/usage';
 import assert from 'node:assert/strict';
 import { createSession, finishActiveStory, pingSession, stopSession } from '../src/services/driveSession';
 import { googleMaps } from '../src/config';
@@ -114,6 +117,36 @@ async function run(): Promise<void> {
     throw new Error('Unexpected external request');
   };
   try {
+    for (const {candidate} of fieldEntities().slice(3,6)) {
+      assert.ok(reviewedPlaceEvidence(candidate));
+      assert.ok(!reviewedPlaceEvidence({...candidate,providerId:'other'}));
+      assert.ok(!reviewedPlaceEvidence({...candidate,latitude:candidate.latitude+1}));
+    }
+    const meta = (failure:string) => narrativeStageMetadata({stage:'generation',status:'failed',failure});
+    assert.equal(meta('qa_duration').failure, 'qa_duration');
+    assert.equal(meta('provider_timeout').failure, 'provider_timeout');
+    assert.equal(meta('qa_private text').failure, undefined);
+    const baseFetch = globalThis.fetch;
+    const [town,,,tower] = fieldEntities().map(x=>x.candidate);
+    globalThis.fetch = async url => {
+      if (String(url).includes('geocode')) return Response.json({status:'OK', results:[{place_id:town.providerId,
+        formatted_address:town.name,types:['locality'],geometry:{location:{lat:town.latitude,lng:town.longitude}}}]});
+      if (String(url).includes('places.googleapis')) return Response.json({places:[{id:tower.providerId,
+        displayName:{text:tower.name},location:{latitude:tower.latitude,longitude:tower.longitude},types:['historical_landmark','tourist_attraction']}]});
+      if (String(url).includes('wikipedia')) return Response.json({query:{pages:{'2':{pageid:2,title:'Topock, Arizona',
+        coordinates:[{lat:town.latitude,lon:town.longitude}],extract:'Topock is a community along the Colorado River in Arizona. Its railroad crossing connects Arizona and California. The old Route 66 crossed the river here on a steel bridge.'}}}});
+      return baseFetch(url);
+    };
+    const road = createSession('topock-test',{...session.params,mode:'vehicle'});
+    const firstStop = await pingSession(road.id,34.716,-114.473,270,96,1_000_000);
+    assert.equal(firstStop.poi?.place_id,tower.providerId, 'local story before locality');
+    assert.equal(firstStop.nextAction,'PLAY');
+    await finishActiveStory(road.id,'ended',road.journeyState.getActiveMoment()?.momentId);
+    const passed = await pingSession(road.id,34.716,-114.494,270,96,1_600_000);
+    assert.equal(passed.aheadDiscovery?.nearbyCandidates?.find(c=>c.providerId===tower.providerId)?.approach,'passed');
+    assert.equal(passed.poi?.place_id,town.providerId,'current area is still available');
+    stopSession(road.id);
+    globalThis.fetch = baseFetch;
     const city = createSession('city-test', { ...session.params, mode: 'vehicle' });
     const result = await pingSession(city.id, 38.64, -90.1994, 0, 40, 1_000_000);
     assert.equal(result.nextAction, 'PLAY', 'city context outside NYC reaches narration even when city centre is behind');
