@@ -8,13 +8,13 @@ if (artifact.schemaVersion !== 1 || artifact.environment?.mode !== 'live_native'
   throw new Error('Expected an M4 schemaVersion=1 live_native artifact');
 }
 const pricing = parsePricing(process.env.M4_BENCHMARK_PRICING_JSON);
-const summaries = ['openai', 'gemini'].map(provider => summarizeProvider(provider));
+const summaries = ['openai', 'gemini', 'gpt_live'].map(provider => summarizeProvider(provider));
 const output = process.argv[3] ? resolve(process.argv[3]) : resolve('evaluation/m4-live/benchmark-summary.generated.md');
 writeFileSync(output, markdown());
 process.stdout.write(`${output}\n`);
 
 function summarizeProvider(provider) {
-  const rows = artifact.trials.filter(trial => trial.provider === provider && trial.completedAt);
+  const rows = artifact.trials.filter(trial => trial.provider === provider && trial.completedAt && !trial.notes?.includes('failed') && (provider !== 'gpt_live' || (trial.liveReceipt?.confirmed && trial.events.some(e=>e.name==='response_complete'))));
   const counts = Object.fromEntries(['B1', 'B2', 'B3', 'B4', 'B5', 'B6'].map(id => [id, rows.filter(row => row.scenario === id).length]));
   const rates = pricing?.providers?.[provider];
   const costs = rows.map(row => rates && row.usage ? cost(row.usage, rates) : undefined);

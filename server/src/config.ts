@@ -410,3 +410,19 @@ export const storyPreparation = {
   maxLeadSeconds: num('STORY_PREPARATION_MAX_LEAD_SECONDS', 150),
   ttlMs: Math.max(1000, Math.min(300000, num('STORY_PREPARATION_TTL_MS', 180000))),
 };
+
+// Issue 54. The ceiling applies to the whole smoke campaign, including reconnects.
+export const livePilot = {
+  budgetUsd: Math.min(2, Math.max(0, num('M4_LIVE_SMOKE_USD', 0))),
+  reservationUsd: 0.50,
+  maxTurns: 5,
+  maxSessionMs: 120_000,
+  maxFixAgeMs: 30_000,
+  standbyAfterSec: Math.min(60, Math.max(5, Math.floor(num('M4_LIVE_STANDBY_AFTER_S', 8)))),
+  standby: process.env.M4_LIVE_STANDBY === 'true',
+  eagerness: ['low', 'medium', 'high'].includes(process.env.M4_LIVE_EAGERNESS ?? '') ? process.env.M4_LIVE_EAGERNESS! : 'low',
+  activeUsdPerMinute: .05,
+  standbyUsdPerMinute: .02,
+  startupCreditSec: 15,
+  acknowledgementDelayMs: 800,
+};

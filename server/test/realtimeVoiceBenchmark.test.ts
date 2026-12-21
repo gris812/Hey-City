@@ -56,6 +56,14 @@ async function run(): Promise<void> {
   assert.equal(evaluateFactualPreservation('Federal Hall hosted Congress.', 'Federal Hall was built in 1900.'), 'drift');
   assert.equal(evaluateFactualPreservation('Federal Hall hosted Congress.'), 'not_inspectable');
 
+  const pilotComparison = await runRealtimeBenchmark([
+    driver('gpt_live','gpt-live-fixture',0),
+    driver('openai_realtime','openai-fixture',0),
+    driver('gemini_live','gemini-fixture',0),
+  ],environment);
+  assert.equal(pilotComparison.observations.length,18);
+  assert.equal(pilotComparison.comparable,true);
+  assert.deepEqual(pilotComparison.observations.filter(r=>r.provider==='gpt_live').map(r=>r.scriptId),['B1','B2','B3','B4','B5','B6']);
   const report = await runRealtimeBenchmark([
     driver('openai_realtime', 'openai-fixture', 0),
     driver('gemini_live', 'gemini-fixture', 10),

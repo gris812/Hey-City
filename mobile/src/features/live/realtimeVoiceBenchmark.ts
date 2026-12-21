@@ -1,4 +1,4 @@
-import type { RealtimeVoiceUsageReport } from '@heycity/shared';
+import type { RealtimeVoiceUsageReport, LiveDisconnectReceipt } from '@heycity/shared';
 import type { NativeBenchmarkProvider } from './realtimeVoiceTransportFactory';
 import type { RealtimeVoiceBenchmarkEvent } from './realtimeVoice';
 
@@ -54,6 +54,7 @@ export interface M4BenchmarkTrial {
   metrics?: M4BenchmarkMetrics;
   approvedM3AnswerText?: string;
   providerOutputTranscript?: string;
+  liveReceipt?: Omit<LiveDisconnectReceipt,'providerSessionId'>;
   factualComparison?: FactualComparison;
   usage?: Omit<RealtimeVoiceUsageReport, 'generation'>;
   humanScore?: M4HumanScore;
@@ -97,7 +98,7 @@ export class M4NativeBenchmarkRecorder {
       },
       cost: {
         status: 'pending_measured_provider_usage',
-        note: 'Cost is computed from measured provider usage after both native provider runs; missing counters remain unavailable, never zero-filled.',
+        note: 'Cost is computed from measured provider usage after native provider runs; missing counters remain unavailable, never zero-filled.',
       },
     };
   }
@@ -122,11 +123,15 @@ export class M4NativeBenchmarkRecorder {
     return trial;
   }
 
+  recordLiveReceipt({providerSessionId: _private, ...receipt}:LiveDisconnectReceipt) {
+    if (this.current?.provider==='gpt_live') this.current.liveReceipt=receipt;
+  }
+
   record(event: RealtimeVoiceBenchmarkEvent): void {
     const trial = this.current;
     if (!trial || trial.completedAt) return;
     trial.events.push({ ...event });
-    if (event.providerId === 'openai' || event.providerId === 'gemini') trial.provider = event.providerId;
+    if (event.providerId === 'openai' || event.providerId === 'gemini' || event.providerId === 'gpt_live') trial.provider = event.providerId;
     if (event.model) trial.model = event.model;
     if (event.name === 'm3_answer_ready' && event.text !== undefined) trial.approvedM3AnswerText = event.text;
     if (event.name === 'provider_output_transcript' && event.text !== undefined) trial.providerOutputTranscript = event.text;

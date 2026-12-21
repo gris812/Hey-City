@@ -59,6 +59,12 @@ export class RealtimeConversationBridge {
     }, { renderAudio: false });
     assertCurrent();
 
+    if (providerSession.groundedRenderingSupport === 'tts_only') {
+      const fallbackAudioUrl = await this.renderGroundedFallback(session, result.answerText);
+      assertCurrent();
+      return { result, fallbackAudioUrl };
+    }
+
     const answer: RealtimeAnswerInput = {
       voiceTurnId: turn.voiceTurnId,
       text: result.answerText,

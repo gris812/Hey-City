@@ -1,4 +1,6 @@
-import { realtimeVoice } from '../config';
+import { requestContext } from './requestContext';
+import { liveMoment, LivePilotMeter } from './livePilotUsage';
+import { livePilot, realtimeVoice } from '../config';
 import type {
   RealtimeClientConnection,
   RealtimeClientCommand,
@@ -76,6 +78,7 @@ export class RealtimeVoiceSession {
   private ownsConcurrencySlot = false;
   private transport?: RealtimeSessionConfig['clientTransport'];
   private turnCount = 0;
+  private meter?: LivePilotMeter;
   private readonly seenTurns = new Set<string>();
   private readonly schedule: typeof setTimeout;
   private readonly unschedule: typeof clearTimeout;
@@ -104,9 +107,12 @@ export class RealtimeVoiceSession {
   async connect(input: {
     transport: RealtimeSessionConfig['clientTransport'];
     clientSdp?: string;
-    providerId?: 'openai' | 'gemini';
+    providerId?: 'openai' | 'gemini' | 'gpt_live';
   }): Promise<RealtimeVoiceConnectionResult> {
-    if (this.connecting) return this.connecting;
+    if (this.connecting) {
+      if (input.providerId==='gpt_live' || this.providerId==='gpt_live') throw new Error('Live connection pending');
+      return this.connecting;
+    }
     this.connecting = this.connectInternal(input).finally(() => { this.connecting = undefined; });
     return this.connecting;
   }
@@ -115,9 +121,19 @@ export class RealtimeVoiceSession {
     if (!turn.isFinal) return { accepted: false, generation: this.generation, state: this.state };
     const text = typeof turn.text === 'string' ? turn.text.trim().slice(0, 1000) : '';
     if (!text) return { accepted: false, generation: this.generation, state: this.state };
-    if (!this.providerSession || this.state === 'closed') throw new Error('Realtime voice session is not connected');
+    if (!this.providerSession || this.state === 'closed' || this.state === 'connecting') throw new Error('Realtime voice session is not connected');
     if (this.providerId && turn.providerId !== this.providerId) throw new Error('Realtime provider mismatch');
     if (this.seenTurns.has(turn.voiceTurnId)) return { accepted: false, generation: this.generation, state: this.state };
+    const meter = this.meter;
+    if (this.providerId === 'gpt_live' && !meter) throw new RealtimeVoiceTurnSupersededError();
+    if (meter) {
+      if (liveMoment(this.session) !== meter.moment || meter.turns >= livePilot.maxTurns ||
+          meter.spent >= livePilot.reservationUsd || !/^[a-zA-Z0-9_-]{1,120}$/.test(turn.voiceTurnId)) {
+        await this.close('client_closed');
+        return {accepted:false, generation:this.generation, state:this.state};
+      }
+      meter.turns++;
+    }
     this.rememberTurn(turn.voiceTurnId);
 
     this.clearInactivityTimer();
@@ -137,16 +153,19 @@ export class RealtimeVoiceSession {
     };
 
     try {
-      const bridged = await this.dependencies.bridge.handleFinalTurn(
+      const currentProvider=this.providerSession;
+      const run = () => this.dependencies.bridge.handleFinalTurn(
         this.session,
-        this.providerSession,
+        currentProvider,
         { ...turn, text },
         voiceRenderingInstructions(this.session.params.voiceId, this.session.params.language),
         assertCurrent,
       );
+      const bridged = await (meter ? requestContext.run({userId:this.session.userId,liveMeter:meter},run) : run());
       assertCurrent();
+      if (meter) meter.tools += bridged.result.toolResults?.length ?? 0;
       this.state = bridged.fallbackAudioUrl ? 'idle_window' : 'speaking';
-      this.groundedAnswer = { generation: turnGeneration, voiceTurnId: turn.voiceTurnId, text: bridged.result.answerText };
+      this.groundedAnswer = meter ? undefined : { generation: turnGeneration, voiceTurnId: turn.voiceTurnId, text: bridged.result.answerText };
       this.armInactivityTimer();
       return {
         accepted: true,
@@ -188,7 +207,8 @@ export class RealtimeVoiceSession {
     };
   }
 
-  async close(reason: RealtimeCloseReason): Promise<void> {
+  async close(reason: RealtimeCloseReason, receipt?:unknown): Promise<void> {
+    if (receipt && (receipt as {providerSessionId?:string}).providerSessionId !== this.providerSession?.providerSessionId) return;
     if (this.state === 'closed' && !this.providerSession && !this.connecting) return;
     ++this.generation;
     this.state = 'closed';
@@ -203,7 +223,12 @@ export class RealtimeVoiceSession {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.releaseConcurrencySlot();
-    if (provider) await provider.close(reason).catch(() => undefined);
+    const meter = this.meter;
+    this.meter = undefined;
+    await Promise.allSettled([
+      meter?.finish(this.session.userId,receipt),
+      provider?.close(reason),
+    ]);
   }
 
   async reportUsage(input: {
@@ -213,7 +238,7 @@ export class RealtimeVoiceSession {
     firstAudioLatencyMs?: number;
     usage: RealtimeUsage;
   }): Promise<boolean> {
-    if (!this.providerSession || this.isClosed() || input.providerId !== this.providerId ||
+    if (this.meter || !this.providerSession || this.isClosed() || input.providerId !== this.providerId ||
         input.generation !== this.generation ||
         (input.voiceTurnId && input.voiceTurnId !== this.activeVoiceTurnId)) return false;
     if ((input.usage.inputAudioBytes ?? 0) > realtimeVoice.maxInputAudioBytes ||
@@ -246,20 +271,23 @@ export class RealtimeVoiceSession {
   private async connectInternal(input: {
     transport: RealtimeSessionConfig['clientTransport'];
     clientSdp?: string;
-    providerId?: 'openai' | 'gemini';
+    providerId?: 'openai' | 'gemini' | 'gpt_live';
   }): Promise<RealtimeVoiceConnectionResult> {
-    const connectionGeneration = ++this.generation;
     if (this.providerSession && this.state !== 'closed') {
       throw new Error('Realtime voice session is already connected');
     }
 
+    const moment = input.providerId === 'gpt_live' ? liveMoment(this.session) : undefined;
+    if (input.providerId === 'gpt_live' && !moment) throw new Error('Safe suspended story required');
+    const connectionGeneration = ++this.generation;
     this.state = 'connecting';
     this.transport = input.transport;
-    this.acquireConcurrencySlot();
-    const provider = this.dependencies.providerRouter.resolve(input.providerId);
+
     const startedAt = Date.now();
     let providerSession: RealtimeProviderSession | undefined;
     try {
+      const provider = this.dependencies.providerRouter.resolve(input.providerId);
+      this.acquireConcurrencySlot();
       providerSession = await provider.createSession({
         sessionId: this.session.id,
         guideId: this.session.params.voiceId,
@@ -281,6 +309,10 @@ export class RealtimeVoiceSession {
         await providerSession.close('superseded');
         throw new RealtimeVoiceTurnSupersededError();
       }
+      if (moment && liveMoment(this.session) !== moment) throw new Error('Stale story');
+      this.meter = moment ? new LivePilotMeter(moment) : undefined;
+      this.turnCount = 0;
+      this.seenTurns.clear();
       this.providerId = connection.providerId;
       this.state = 'ready';
       this.armTimers();
@@ -346,7 +378,7 @@ export class RealtimeVoiceSession {
   private armTimers(): void {
     this.clearTimers();
     this.armInactivityTimer();
-    this.maximumTimer = this.schedule(() => { void this.close('maximum_duration'); }, realtimeVoice.maxSessionDurationMs);
+    this.maximumTimer = this.schedule(() => { void this.close('maximum_duration'); }, this.meter ? Math.min(livePilot.maxSessionMs,realtimeVoice.maxSessionDurationMs) : realtimeVoice.maxSessionDurationMs);
     this.maximumTimer.unref?.();
   }
 

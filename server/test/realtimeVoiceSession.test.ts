@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { GptLiveProvider, audioOnlySdp } from '../src/voice/gptLiveProvider';
+import { liveAudioUsd } from '../src/services/livePilotUsage';
+import { livePilot, realtimeVoice, server } from '../src/config';
 import type { ConversationIntent, NarrativePlan } from '@heycity/shared';
 import type { EvidenceBundle } from '../src/services/evidence';
 import { createSession, stopSession, type DriveSession } from '../src/services/driveSession';
@@ -85,7 +88,74 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+async function liveSmoke() {
+  const old = [server.nodeEnv, realtimeVoice.nativeBenchmarkProviderOverrideEnabled,livePilot.budgetUsd] as const;
+  const {session,momentId}=fixture();
+  const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendonly\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const answer=offer.replace('sendonly','recvonly');
+  assert(!audioOnlySdp(offer+'m=video 9 RTP/AVP 96','sendonly'));
+  assert(!audioOnlySdp(offer.replace('sendonly','sendrecv'),'sendonly'));
+  assert(!audioOnlySdp(offer,'recvonly'));
+  assert.equal(liveAudioUsd(3,0,false),.0125);
+  assert(Math.abs(liveAudioUsd(60,30,true)-.06)<1e-9);
+  let starts=0, slots=0, denied=true, hangups=0;
+  const provider=new GptLiveProvider({apiKey:'test-server-only',reserve:async()=>{slots++;},fetchImpl:async(url,opts)=>{
+    assert.equal(new Headers(opts?.headers).get('authorization'),'Bearer test-server-only');
+    if (String(url).includes('/models/')) return denied ? new Response('private',{status:401}) : Response.json({id:'gpt-live-1.2'});
+    if (String(url).endsWith('/hangup')) {hangups++;return new Response();}
+    assert.equal(url,'https://api.openai.com/v1/live/sessions');
+    const body=JSON.parse(String(opts?.body));
+    assert.deepEqual(body.transport,{type:'webrtc',sdp:offer});
+    assert.equal(body.session.delegation.type,'client');
+    assert.equal(body.session.store,false);
+    assert.equal(body.session.model,'gpt-live-1.2');
+    starts++;
+    return Response.json({session:{id:'internal-id'},transport:{type:'webrtc',sdp:answer}});
+  }});
+  const {instance}=service(text=>text==='coffee'?'nearby_search':text==='resume'?'resume_story':'ask_about_current_story');
+  const {voice}=runtime(session,instance,provider);
+  const connect=()=>voice.connect({providerId:'gpt_live',transport:'native',clientSdp:offer});
+  try {
+    await interrupt(session,momentId,instance);
+    await assert.rejects(connect(),/Safe suspended/);
+    session.params.mode='walking';
+    session.journeyState.updateMovement({mode:'walking',speedKmh:1,latitude:40.707,longitude:-74.011,observedAt:new Date().toISOString()});
+    server.nodeEnv='production'; realtimeVoice.nativeBenchmarkProviderOverrideEnabled=true;livePilot.budgetUsd=2;
+    await assert.rejects(connect(),/unavailable/);
+    server.nodeEnv='test';livePilot.budgetUsd=0;
+    await assert.rejects(connect(),/unavailable/);
+    livePilot.budgetUsd=2;
+    await assert.rejects(connect(),/access unavailable/);
+    assert.equal(slots,0);
+    denied=false;
+    const result=await connect();
+    assert.doesNotMatch(JSON.stringify(result),/test-server-only|internal-id/);
+    assert.equal(slots,1);assert.equal(starts,1);
+    const ask=(text:string,id:string)=>voice.submitUserTurn(turn(text,id,'gpt_live'));
+    for (const [text,id] of [['What is this?','a'],['Why does it matter?','b'],['coffee','c'],['correction','d'],['resume','e']]) {
+      if (id==='d') await voice.bargeIn();
+      const out=await ask(text,id);
+      assert(out.accepted);
+      assert.deepEqual(out.result.resume,{action:'resume_existing',momentId});
+      assert.equal(out.fallbackAudioUrl,'fallback-audio');
+      assert.deepEqual(out.commands,[]);
+      if (id==='c') assert.equal(out.result.mapActions?.[0].places[0].id,'cafe-1');
+      assert.equal((await ask(text,id)).accepted,false);
+    }
+    await voice.close('client_closed',{providerSessionId:'stale'});
+    assert.notEqual(voice.snapshot().state,'closed');
+    await voice.close('client_closed',{providerSessionId:result.connection.providerSessionId,confirmed:true,reason:'close_requested'});
+    assert.equal(hangups,1);
+    assert.equal(instance.resume(session,momentId).ok,true);
+    assert.equal(session.journeyState.getActiveMoment()?.momentId,momentId);
+  } finally {
+    await voice.close('client_closed'); stopSession(session.id);
+    [server.nodeEnv,realtimeVoice.nativeBenchmarkProviderOverrideEnabled,livePilot.budgetUsd]=old;
+  }
+}
+
 async function run(): Promise<void> {
+  await liveSmoke();
   // Native benchmark provider selection is resolved at the existing router boundary.
   {
     const { session } = fixture();

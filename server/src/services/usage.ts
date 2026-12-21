@@ -107,6 +107,9 @@ const memoryEvents: Array<UsageEvent & { createdAt: string }> = [];
 export async function recordUsage(event: UsageEvent): Promise<void> {
   const context = requestContext.getStore();
   const userId = event.anonymous ? undefined : event.userId ?? context?.userId;
+  if (context?.liveMeter && event.estimatedCostUsd && event.category !== 'realtime_voice') {
+    context.liveMeter.workUsd += event.estimatedCostUsd;
+  }
   const correlationId = context?.storyCorrelationId;
   const providerWork = event.category === 'openai_text' || event.category === 'openai_tts' || event.category === 'ai';
   event = { ...event, userId: isGuestUserId(userId) ? undefined : userId,

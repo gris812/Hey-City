@@ -1,3 +1,4 @@
+import { GptLiveProvider, liveEnabled } from './gptLiveProvider';
 import { openai, realtimeVoice } from '../config';
 import type { RealtimeConversationProvider, RealtimeProviderSession, RealtimeSessionConfig } from './contracts';
 import { DeterministicRealtimeConversationProvider } from './deterministicRealtimeProvider';
@@ -44,8 +45,9 @@ export function createConfiguredRealtimeProviderRouter(fetchImpl: typeof fetch =
       maxSessionDurationMs: realtimeVoice.maxSessionDurationMs,
       fetchImpl,
     }),
+    ...(liveEnabled() ? [new GptLiveProvider({apiKey:openai.apiKey, fetchImpl})] : []),
     new DeterministicRealtimeConversationProvider(),
-  ], realtimeVoice.provider);
+  ], realtimeVoice.provider === 'gpt_live' ? 'deterministic' : realtimeVoice.provider);
 }
 
 let configuredRouter: RealtimeProviderRouter | undefined;

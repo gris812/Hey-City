@@ -1,5 +1,5 @@
 import type {
-  RealtimeUserTurn,
+  RealtimeUserTurn, LiveDisconnectReceipt,
   RealtimeVoiceConnectRequest,
   RealtimeVoiceConnectResult,
   RealtimeVoiceControlResult,
@@ -45,9 +45,10 @@ export function bargeInRealtimeVoice(
 export function closeRealtimeVoice(
   sessionId: string,
   guestId?: string,
+  receipt?:LiveDisconnectReceipt,
 ): Promise<RealtimeVoiceControlResult> {
   return apiFetch(`/sessions/${sessionId}/realtime-voice/close`, {
-    method: 'POST', headers: guestHeaders(guestId), body: {},
+    method: 'POST', headers: guestHeaders(guestId), body: {receipt},
   });
 }
 

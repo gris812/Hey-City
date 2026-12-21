@@ -345,16 +345,27 @@ export interface RealtimeClientConnection {
   transport: RealtimeTransportKind;
   expiresAt: string;
   connection:
-    | { kind: 'webrtc_answer'; answerSdp: string }
+    | { kind: 'webrtc_answer'; answerSdp: string; standby?: boolean }
     | { kind: 'websocket_ephemeral'; url: string; token: string }
     | { kind: 'deterministic' };
+}
+
+export interface LiveDisconnectReceipt {
+  providerSessionId: string;
+  confirmed: boolean;
+  reason: 'close_requested'|'remote_hangup'|'expired'|'content'|'unconfirmed'|'other';
+  seconds?: number;
+  activeSeconds: number;
+  standbySeconds: number;
+  startupMs: number;
+  delegations: number;
 }
 
 export interface RealtimeVoiceConnectRequest {
   transport: RealtimeTransportKind;
   clientSdp?: string;
   /** Development-only field benchmark override; rejected unless explicitly enabled server-side. */
-  benchmarkProvider?: 'openai' | 'gemini';
+  benchmarkProvider?: 'openai' | 'gemini' | 'gpt_live';
 }
 
 export interface RealtimeVoiceConnectResult {

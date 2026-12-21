@@ -8,6 +8,9 @@
 Initial benchmark candidates:
 - OpenAI Realtime
 - Gemini Live
+- GPT-Live-1.2 with client delegation and M3-approved TTS (separate internal pilot)
+
+Run B1–B6 unchanged for each candidate. For GPT-Live, measure the end of speech and first audible answer externally. A delegation offset and a player status are proxies. Compare reconnect with opt-in short standby, including startup credit, separate M3/tool/TTS charges and incomplete close receipts. Test long pauses, RU/EN, both guides and parked noise/Bluetooth. Stop at any safety, identity or factual failure. Never score missing evidence as a pass.
 
 Provider route remains configurable. Additional providers may be added through the same contract.
 
