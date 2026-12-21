@@ -89,14 +89,15 @@ export async function generateVoiceSample(
   text: string,
   voiceId: string,
   lang: string,
-  userId?: string
+  userId?: string,
+  sampleVoice?: string
 ): Promise<{ audioUrl: string; transcriptText: string }> {
   if (!openai.apiKey && process.env.NODE_ENV !== 'test') throw new Error('VOICE_SAMPLE_TTS_NOT_CONFIGURED');
-  const storyHash = createHash('sha256').update(`${lang}:${text}`).digest('hex').slice(0, 16);
+  const storyHash = createHash('sha256').update(`${lang}:${sampleVoice ?? ''}:${text}`).digest('hex').slice(0, 16);
   const audioKey = ttsAudioCacheKey(storyHash, `${openai.ttsModel}:${voiceId}:${guideVersion(await getGuide(voiceId))}`);
   let audioUrl = await cacheGet<string>(audioKey);
   if (!audioUrl) {
-    audioUrl = await synthesizeSpeech(text, voiceId, lang, userId, 'voice_sample');
+    audioUrl = await synthesizeSpeech(text, voiceId, lang, userId, 'voice_sample', false, undefined, sampleVoice);
     await cacheSet(audioKey, audioUrl, cacheTtl.ttsAudioDays * 24 * 60 * 60);
   }
   return { audioUrl, transcriptText: text };
@@ -205,9 +206,10 @@ export function pendingSpeechAudio(filename: string): ProgressiveAudio | undefin
 }
 async function synthesizeSpeech(text: string, voiceId: string, lang: string, userId?: string,
   usageOperation: 'voice_sample' | 'story_tts' | 'conversation_tts' = 'story_tts', progressive = false,
-  signal?: AbortSignal): Promise<string> {
+  signal?: AbortSignal, sampleVoice?: string): Promise<string> {
   signal?.throwIfAborted();
-  const guide = await getGuide(voiceId);
+  const original = await getGuide(voiceId);
+  const guide = original && sampleVoice && usageOperation === 'voice_sample' ? {...original,voice:sampleVoice} : original;
   const hash = createHash('sha256').update(`${openai.ttsModel}:${voiceId}:${guideVersion(guide)}:${lang}:${text}`).digest('hex').slice(0,24);
   const filename = `${hash}.mp3`;
   const url = `${media.publicApiUrl}/media/${filename}`;

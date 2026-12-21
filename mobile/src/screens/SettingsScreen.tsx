@@ -1,3 +1,5 @@
+import { VoiceComparison } from '../features/guides/VoiceComparison';
+import { useIsFocused } from '@react-navigation/native';
 import * as Application from 'expo-application';
 import { config } from '../config';
 import React, { useEffect, useState } from 'react';
@@ -41,6 +43,7 @@ const guideImages = { ...guideSelectionImages, dana: guideAvatarImages.dana };
 export function SettingsScreen() {
   const { identity, logout, preferences, updatePreferences } = useAuth();
   const navigation = useNavigation();
+  const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { t } = useAppTranslation();
   const [historyEnabled, setHistoryEnabled] = useState(guestProfileDefaults.historyEnabled);
@@ -162,6 +165,9 @@ export function SettingsScreen() {
             })}
           </View>
         </View>
+
+        {focused && !guideProfileOpen && config.apiBase === 'https://staging-api.heycity.stolbergco.com' &&
+          <VoiceComparison key={preferences.guideLanguage} language={preferences.guideLanguage} guestId={identity.status === 'guest' ? identity.guestId : undefined} />}
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t('settings.language')}</Text>

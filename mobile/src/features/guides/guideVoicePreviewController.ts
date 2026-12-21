@@ -23,6 +23,7 @@ export type VoicePreviewDeps = {
     guideId: GuidePreference,
     language: 'ru' | 'en',
     guestId?: string,
+    comparison?: 'current' | 'alternative',
   ): Promise<{ audioUrl: string }>;
   resolveUrl(audioUrl: string): string;
   probe(url: string): Promise<void>;
@@ -65,7 +66,7 @@ export class GuideVoicePreviewController {
     this.context = context;
   }
 
-  async play(guideId: GuidePreference): Promise<void> {
+  async play(guideId: GuidePreference, comparison?: 'current' | 'alternative'): Promise<void> {
     if (this.disposed) return;
     const generation = ++this.generation;
     await this.releaseSound(false);
@@ -75,7 +76,7 @@ export class GuideVoicePreviewController {
 
     try {
       const language = this.context.language === 'ru' ? 'ru' : 'en';
-      const sample = await this.deps.requestSample(guideId, language, this.context.guestId);
+      const sample = await this.deps.requestSample(guideId, language, this.context.guestId, comparison);
       if (!this.isCurrent(generation)) return;
 
       const url = this.deps.resolveUrl(sample.audioUrl);

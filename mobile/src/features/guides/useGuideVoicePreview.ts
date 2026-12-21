@@ -77,6 +77,7 @@ export function useGuideVoicePreview(params: {
     error: snapshot.error,
     activeGuideId: snapshot.activeGuideId,
     play,
+    compare: (guide:GuidePreference, variant:'current'|'alternative') => controller.play(guide,variant),
     stop,
     retry,
   };

@@ -1,3 +1,5 @@
+import comparisonText from '../services/voiceComparison.json';
+import { server } from '../config';
 import { getGuide } from '../services/guides';
 import { InsufficientEvidenceError } from '../services/evidence';
 import { Request, Response } from 'express';
@@ -60,6 +62,16 @@ export async function generateVoiceSample(req: AuthRequest, res: Response): Prom
   try {
     const guide = await getGuide(requestedVoiceId);
     if (!guide?.active) { res.status(400).json({ error: 'Guide is unavailable' }); return; }
+    const variant: unknown = req.body?.comparison;
+    if (variant !== undefined) {
+      if (!['staging','test'].includes(server.nodeEnv) || (variant !== 'current' && variant !== 'alternative')) {
+        res.status(400).json({ error: 'Comparison unavailable' }); return;
+      }
+      const alternate = guide.id === 'dana' ? 'nova' : 'ash';
+      const voice = variant === 'current' ? guide.voice : alternate;
+      res.json({ ...await generateSample(comparisonText[lang], guide.id, lang, req.user.userId, voice), voice });
+      return;
+    }
     res.json(await generateSample(guide[lang].greeting, guide.id, lang, req.user.userId));
   } catch (error) {
     console.error('generateVoiceSample', error);
