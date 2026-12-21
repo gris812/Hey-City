@@ -12,7 +12,8 @@ import { StoryBrief } from './storyBrief';
 import { GuidePolicy } from './guidePolicy';
 import { InsufficientEvidenceError, normalizeEvidence } from './evidence';
 import { getLocalPoiById } from './localPoi';
-import { narrativeGenerator } from './narrativeGenerator';
+import { StoryRejection } from './storyQa';
+import { NarrativeProviderFailure, narrativeGenerator } from './narrativeGenerator';
 import { recordUsage, recordNarrativeStage } from './usage';
 import { getGuide, guideVersion } from './guides';
 import { ProgressiveAudio } from './progressiveAudio';
@@ -142,7 +143,10 @@ export async function generateNarrationFromPlan(
     userId: input.userId,
     signal: input.signal,
   }).catch(async error => {
-    await recordNarrativeStage({ ...input.trace, stage: 'generation', status: input.signal?.aborted ? 'superseded' : 'failed', failureClass: input.signal?.aborted ? undefined : isStoryTimeout(error) ? 'transient' : 'generation', latencyMs: Date.now() - generationStarted }, input.userId);
+    await recordNarrativeStage({ ...input.trace, stage: 'generation',
+      failure: error instanceof StoryRejection ? 'qa_' + error.reason : error instanceof NarrativeProviderFailure ? 'provider_failed'
+        : isStoryTimeout(error) ? 'provider_timeout' : 'generation_internal',
+      status: input.signal?.aborted ? 'superseded' : 'failed', failureClass: input.signal?.aborted ? undefined : isStoryTimeout(error) ? 'transient' : 'generation', latencyMs: Date.now() - generationStarted }, input.userId);
     throw error;
   });
   await recordNarrativeStage({...input.trace,stage:'generation',status:'ready',latencyMs:Date.now()-generationStarted},input.userId);

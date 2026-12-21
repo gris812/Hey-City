@@ -28,6 +28,12 @@ const POPULARITY = Object.freeze({
 
 export const aheadDiscoveryRankingPolicy = Object.freeze({
   categoryPriority: CATEGORY_PRIORITY,
+  shortlistSize: 5,
+  // A short story needs time for retrieval, synthesis and initial buffering.
+  preparationSeconds: 16,
+  passedAngle: 110,
+  reapproachAngle: 65,
+  historyLimit: 64,
   categoryPriorityFallback: 8,
   categoryPriorityRange: 7,
   popularity: POPULARITY,

@@ -1,3 +1,4 @@
+import { aheadDiscoveryRankingPolicy as ranking } from '../policies/discoveryRankingPolicy';
 import type { AheadDiscoveryDiagnostic, MovementContext } from '@heycity/shared';
 import { aheadDiscovery, discoveryConfig } from '../config';
 import { distanceMeters } from './geo';
@@ -10,6 +11,7 @@ import type { DiscoveryCandidate, DiscoveryDataProvider, ProviderDiscoveryCandid
 
 type AheadDiscoverySessionState = {
   previousMovement: MovementContext | null;
+  progress: Map<string, { distance: number; passed: boolean }>;
   candidates: ProviderDiscoveryCandidate[];
   nearbyFallbackUntil?: number;
   nearbyFallbackExpiry?: number;
@@ -50,7 +52,7 @@ function getState(sessionId: string): AheadDiscoverySessionState {
   const existing = states.get(sessionId);
   if (existing) return existing;
   const state: AheadDiscoverySessionState = {
-    previousMovement: null,
+    previousMovement: null, progress: new Map(),
     candidates: [],
     lastRefreshedAtMs: null,
     lastAttemptedAtMs: null,
@@ -232,17 +234,30 @@ function evaluateCandidateSet(input: {
     ...candidate,
     ...createCandidateGeometry(input.movement, candidate),
   }));
-  // A current-city context is relevant even when its centre is behind the user.
-  for (const candidate of candidates) {
-    if (candidate.targetType === 'city' && candidate.distanceMeters <= aheadDiscovery.cityContextRadiusMeters) candidate.isAhead = true;
-    // Nearby discovery must still work while stationary or walking past an entrance.
-    if ((input.movement.speedMps ?? 0) * 3.6 < aheadDiscovery.walkingHeadingThresholdKmh || candidate.distanceMeters <= aheadDiscovery.nearbyOmnidirectionalMeters) candidate.isAhead = true;
+  const moving = (input.movement.speedMps ?? 0) * 3.6 >= aheadDiscovery.walkingHeadingThresholdKmh;
+  const history = input.state.progress;
+  for (const c of candidates) {
+    const prior = history.get(c.providerId);
+    const noise = input.movement.accuracyMeters ?? aheadDiscovery.minGpsAccuracyMeters;
+    const approaching = prior && prior.distance - c.distanceMeters > noise;
+    const directed = moving && input.movement.headingDegrees !== null;
+    // Heading jitter or pausing at a light cannot re-offer a passed POI.
+    const passed = prior?.passed
+      ? !(directed && approaching && c.headingDeltaDegrees <= ranking.reapproachAngle)
+      : directed && c.headingDeltaDegrees >= ranking.passedAngle && c.distanceMeters > noise;
+    c.approach = passed ? 'passed' : approaching ? 'approaching' : directed && c.isAhead ? 'ahead' : 'nearby';
+    history.delete(c.providerId);
+    history.set(c.providerId, { distance: c.distanceMeters, passed });
+    if (history.size > ranking.historyLimit) history.delete(history.keys().next().value!);
+    // A verified current locality is area context, not an upcoming stop. Projected cities must be ahead.
+    const area = c.targetType === 'city' && !c.projectedSettlement;
+    c.isAhead = area || (!passed && (!moving || c.isAhead));
   }
   // Provider candidates can remain cached while the journey crosses into another city.
   // Keep city context only inside its context radius, regardless of the heading override.
   const filtered = filterAheadCandidates(candidates.filter(candidate =>
     candidate.targetType !== 'city' || candidate.distanceMeters <= aheadDiscovery.cityContextRadiusMeters));
-  if (input.state.selectedTarget?.targetType === 'city' &&
+  if (input.state.selectedTarget &&
       !filtered.included.some(candidate => candidate.providerId === input.state.selectedTarget?.providerId)) {
     input.state.selectedTarget = undefined;
   }
@@ -401,12 +416,10 @@ function createDiagnostic(input: {
       ...candidate, ...createCandidateGeometry(input.movement, candidate), isAhead: true,
     }))).included.filter(c => c.distanceMeters <= aheadDiscovery.targetDistanceMaxM)
       .sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 8)
-      .map(candidate => ({ ...candidate, ...createCandidateGeometry(input.movement, candidate) })),
-    topCandidates: included
-      .map((candidate) => scoreCandidate(candidate, input.state.selectedTarget?.providerId, input.movement))
-      .sort((a, b) => Number(b.candidate.targetType === 'city') - Number(a.candidate.targetType === 'city') || b.score - a.score)
-      .slice(0, 5)
-      .map((item) => ({ ...item.candidate, score: item.score, reasons: item.reasons })),
+      .map(candidate => ({ ...candidate, ...createCandidateGeometry(input.movement, candidate),
+        approach: input.state.progress.get(candidate.providerId)?.passed ? 'passed' as const :
+          included.find(c => c.providerId === candidate.providerId)?.approach })),
+    topCandidates: narrativeShortlist(included, input.movement, input.state.selectedTarget?.providerId),
     excludedCandidates: excluded.slice(0, 8),
   };
 }
@@ -430,4 +443,14 @@ function safeErrorCode(error: unknown): string {
 
 function logAheadDiscovery(event: string, payload: Record<string, unknown>): void {
   console.info(JSON.stringify({ event, timestamp: new Date().toISOString(), ...payload }));
+}
+
+// Retain a locality fallback, without forcing it ahead of an imminent landmark.
+function narrativeShortlist(included: DiscoveryCandidate[], movement: MovementContext, current?: string) {
+  const ranked = included.map(c => scoreCandidate(c, current, movement))
+    .sort((a, b) => b.score - a.score);
+  const top = ranked.slice(0, ranking.shortlistSize);
+  const area = ranked.find(({candidate:c}) => c.targetType === 'city' && !c.projectedSettlement);
+  if (area && !top.includes(area)) top.splice(-1, 1, area);
+  return top.map(item => ({ ...item.candidate, score: item.score, reasons: item.reasons }));
 }

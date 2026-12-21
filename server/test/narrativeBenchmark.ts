@@ -58,9 +58,15 @@ export function benchmarkCandidate(
     isAhead: false,
   };
 }
-// Field subjects only. Fixture IDs deliberately carry no provider identity.
+// Field subjects only. Real provider IDs are retained for exact identity and location checks.
 export function fieldEntities(): BenchmarkEntity[] {
   return [
+    benchmarkCandidate('ChIJ-df_ITPg0YARJ9Y0nW9FUBM', 'Topock, AZ 86436, USA', 'city', 34.7182914, -114.4839681),
+    benchmarkCandidate('ChIJSelkA7v2xIAREOoMWkldSV0', 'Newberry Springs, CA 92365, USA', 'city', 34.8286042, -116.6889227),
+    benchmarkCandidate('ChIJtdF3YvZhxIARIOFgd8RslKQ', 'Daggett, CA 92327, USA', 'city', 34.8639395, -116.8881102),
+    benchmarkCandidate('ChIJ4UTSEwDh0YARQ1D7qR6DuJI', 'Topock Railroad Water Tower', 'historical_landmark', 34.717847, -114.483427),
+    benchmarkCandidate('ChIJSR2MiIV8xIARLjqsmKuk5eA', 'Mojave River Valley Museum', 'cultural_landmark', 34.8878753, -117.0238005),
+    benchmarkCandidate('ChIJ5WNttYZ-xIARRGSsXxRQ7AU', 'California Welcome Center', 'cultural_landmark', 34.8472185, -117.0849165),
     benchmarkCandidate('ChIJoXUJf9qanocRjtlwds8HmXI', 'Heartland Museum of Military Vehicles', 'cultural_landmark', 40.742835, -99.736931),
     benchmarkCandidate('ChIJV0sFXt3Qb4cRe0U5akYkycE', 'Kimball, NE 69145, USA', 'city', 41.235659, -103.662983),
     benchmarkCandidate('ChIJC2k5k_kidocRy3ruabPvG-E', 'North Platte, NE 69101, USA', 'city', 41.140276, -100.760145),
