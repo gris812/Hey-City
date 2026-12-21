@@ -51,6 +51,24 @@ async function run(): Promise<void> {
       }
     }
 
+    const compare = async (voiceId:string,comparison:string,lang:string) => fetch(url, {
+      method:'POST', headers:{'content-type':'application/json','x-hey-city-guest-id':'guest_test_abcdefg'},
+      body:JSON.stringify({voiceId,comparison,lang,text:'unsafe arbitrary input'}),
+    });
+    assert.equal((await compare('dana','unknown','en')).status,400);
+    for (const lang of ['ru','en']) {
+      const samples = [];
+      for (const guide of ['dana','arthur']) for (const variant of ['current','alternative']) {
+        const response = await compare(guide,variant,lang);
+        assert.equal(response.status,200);
+        samples.push(await response.json() as {audioUrl:string;transcriptText:string});
+      }
+      assert.equal(new Set(samples.map(s=>s.transcriptText)).size,1);
+      assert.equal(new Set(samples.map(s=>s.audioUrl)).size,4);
+      assert(!samples[0].transcriptText.includes('unsafe'));
+      const repeat = await compare('dana','alternative',lang);
+      assert.deepEqual(await repeat.json(),samples[1]);
+    }
     console.log('voiceSampleAccess tests passed');
   } finally {
     listener.close();

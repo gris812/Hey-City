@@ -14,13 +14,14 @@ export async function requestGuideVoiceSample(
   guideId: CanonicalGuideId,
   language: 'en' | 'ru',
   guestId?: string,
+  comparison?: 'current' | 'alternative',
 ): Promise<VoiceSampleResult> {
   return apiFetch('/stories/voice-sample', {
     method: 'POST',
     headers: guestHeaders(guestId),
     body: {
       voiceId: toDriveBackendVoiceId(guideId),
-      lang: language,
+      lang: language, comparison,
     },
   });
 }
