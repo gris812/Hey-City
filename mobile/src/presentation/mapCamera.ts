@@ -31,7 +31,7 @@ export function relativePoiDirection(origin: Coordinate | undefined, target: Coo
   return delta > 0 ? 'right' : 'left';
 }
 
-type VehicleFrame = { width: number; height: number; top: number; bottom: number; subject?: Coordinate };
+type VehicleFrame = { width: number; height: number; top: number; bottom: number; subject?: Coordinate; nearby?: Coordinate };
 export type VehicleCameraFix = CameraMotion & Coordinate;
 const vehicleCamera = {
   minSpan: 620, maxSpan: 5200, minSpeed: 15, maxSpeed: 110, spanPerKmh: 15,
@@ -79,9 +79,10 @@ export class MapCameraController {
   private frameOffset?: number;
   private frameSubject?: Coordinate;
 
-  // Fit the two endpoints in screen space. Preserve road scale for distant subjects.
+  // Fit the two endpoints in screen space. Only incidental features are bounded by the normal road scale.
   private frameVehicle(center: Coordinate, speed: number | null, frame: VehicleFrame) {
-    const {height, width, top, bottom, subject} = frame;
+    const {height, width, top, bottom} = frame;
+    const subject = frame.subject ?? frame.nearby;
     const usable = Math.max(height * 0.28, height - top - bottom);
     const policy = vehicleCamera;
     const base = policy.minSpan + Math.max(0, Math.min(policy.maxSpeed, speed ?? 0) - policy.minSpeed) * policy.spanPerKmh;
@@ -92,11 +93,11 @@ export class MapCameraController {
     const x = east * Math.cos(radians) - north * Math.sin(radians);
     const y = east * Math.sin(radians) + north * Math.cos(radians);
     const fit = height * Math.max(Math.abs(x) / Math.max(100, width - 210), Math.abs(y) / Math.max(100, usable - 150));
-    const canFit = !!subject && fit <= policy.maxSpan;
+    const canFit = !!subject && (!!frame.subject || fit <= policy.maxSpan);
     const wanted = Math.max(base, canFit ? fit : 0);
     const old = this.spanMeters ?? wanted;
     const span = Math.abs(wanted - old) < old * policy.spanTolerance && (!canFit || old >= fit) ? old :
-      Math.max(old * policy.minSpanRatio, Math.min(old * policy.maxSpanGrowth, wanted));
+      Math.max(frame.subject ? fit : 0, old * policy.minSpanRatio, Math.min(old * policy.maxSpanGrowth, wanted));
     // During a zoom transition, keep the vehicle inside the usable rectangle.
     const fraction = canFit ? 0.5 * Math.min(1, span / Math.max(1, fit)) : 0;
     const offset = (top - bottom) / 2 + (canFit ? 0 : usable * 0.12);
@@ -182,4 +183,20 @@ export class MapCameraController {
     if (!this.vehicleFix) this.orientationChanged = false;
     return { ...(this.following ? { center: coordinate } : {}), heading: this.heading };
   }
+}
+
+// Reserve label space in priority order without removing tappable pins.
+export function mapLabelIds(markers: readonly {id:string; coordinate:Coordinate}[], region: Coordinate & {
+  latitudeDelta:number; longitudeDelta:number;
+}, width:number, height:number) {
+  const labels = new Set<string>();
+  const occupied: {x:number;y:number}[] = [];
+  for (const {id,coordinate} of markers) {
+    const x = (nearestHeading(region.longitude,coordinate.longitude)-region.longitude)*width/region.longitudeDelta;
+    const y = (coordinate.latitude-region.latitude)*height/region.latitudeDelta;
+    if (occupied.some(p => Math.abs(p.x-x)<198 && Math.abs(p.y-y)<86)) continue;
+    labels.add(id);
+    occupied.push({x,y});
+  }
+  return labels;
 }
