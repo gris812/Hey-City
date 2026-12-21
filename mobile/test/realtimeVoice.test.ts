@@ -74,7 +74,72 @@ async function settle() {
   await Promise.resolve();
 }
 
+async function liveProtocol() {
+  const {GptLiveCodec,liveTiming}=await import('../src/features/live/gptLiveCodec');
+  let clock=100;
+  const codec=new GptLiveCodec(()=>clock,{...liveTiming,graceMs:3,closeMs:4});
+  const events:RealtimeClientEvent[]=[], sent:string[]=[];
+  const event=(value:unknown)=>codec.receive(JSON.stringify(value),e=>events.push(e),s=>sent.push(s));
+  const delta=(event_id:string,delta:string,start_ms:number,end_ms:number)=>event({type:'session.input_transcript.delta',event_id,delta,start_ms,end_ms});
+  const delegate=(event_id:string,id:string,offset_ms:number)=>event({type:'session.delegation.created',event_id,offset_ms,delegation:{id,target:'client'}});
+  codec.start('local-key',true,0);
+  clock=200;codec.ready();event({type:'session.resumed'});
+  delta('x','Что',10,20); delta('x','Что',10,20);
+  assert(!events.some(e=>e.type==='user_turn'));
+  delegate('a','item_A',70);delta('y',' здесь?',22,58);delegate('dup','item_A',70);
+  event({type:'session.output_transcript.delta',delta:'invented'});
+  await new Promise(r=>setTimeout(r,12));
+  const turns=()=>events.filter(e=>e.type==='user_turn');
+  assert.equal(turns().length,1);
+  assert.equal(turns()[0].turn.text,'Что здесь?');
+  assert.equal(turns()[0].turn.voiceTurnId,'item_A');
+  assert.equal(sent.length,1);
+  assert.equal(JSON.parse(sent[0]).delegation_id,'item_A');
+  assert(!events.some(e=>e.type==='response_started'));
+  delta('late','late',12,36);
+  delta('a2','old',72,95);delegate('b','item_B',99);
+  delta('new','Correction',102,114);delegate('c','item_C',118);
+  await new Promise(r=>setTimeout(r,12));
+  assert.deepEqual(turns().map(t=>t.turn.text),['Что здесь?','Correction']);
+  event({type:'session.usage.updated',usage:{seconds:1}});
+  event({type:'session.usage.updated',usage:{seconds:3}});
+  clock=4200;
+  const receipt=await codec.drain(payload=>{
+    assert.equal(JSON.parse(payload).type,'session.close');
+    event({type:'session.closed',usage:{seconds:4},reason:'close_requested'});
+  });
+  assert.equal(receipt?.seconds,4);
+  assert.equal(receipt?.activeSeconds,4);
+  assert.equal(receipt?.standbySeconds,.1);
+  assert.equal(receipt?.confirmed,true);
+  const lost=new GptLiveCodec(()=>clock,{...liveTiming,closeMs:2});
+  lost.start('local',false,clock);
+  assert.equal((await lost.drain(()=>{}))?.confirmed,false);
+
+  for (const fail of [false,true]) {
+    const log:string[]=[];
+    const transport=new FakeTransport(log);
+    const client=new RealtimeVoiceClientSession({
+      sessionId:'pilot',transport,benchmarkProvider:'gpt_live',interruptInitialStory:async()=>true,
+      connect:async()=>({sessionId:'pilot',generation:1,providerId:'gpt_live',connection:{...connection,providerId:'gpt_live'},state:'ready'}),
+      submitTurn:async()=>({accepted:true,generation:2,state:'idle_window',result:answer,commands:[],fallbackAudioUrl:'approved'}),
+      bargeIn:async()=>({generation:3,state:'listening'}),closeRemote:async()=>{},onGroundedResult:()=>{},
+      playFallbackAudio:async url=>{assert.equal(url,'approved');if(fail) throw Error('failed');},
+      onAnswerComplete:()=>{log.push('completed');},onClosed:()=>{log.push('resume');}
+    });
+    assert(await client.activate());
+    transport.emit({type:'user_turn',turn:{...finalTurn,providerId:'gpt_live'}});
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(client.getState(),fail?'closed':'idle_window');
+    assert(!log.includes('completed'));
+    await client.close();
+    assert.equal(log.filter(s=>s==='resume').length,1);
+    assert(log.indexOf('capture:stop')<log.indexOf('resume'));
+  }
+}
+
 async function run() {
+  await liveProtocol();
   let now = 1_000;
   const codec = new OpenAIRealtimeCodec(() => now);
   codec.configure({ providerId: 'openai_realtime', generation: 4 });

@@ -1,5 +1,5 @@
 export type RealtimeBenchmarkScriptId = 'B1' | 'B2' | 'B3' | 'B4' | 'B5' | 'B6';
-export type RealtimeBenchmarkProviderId = 'openai_realtime' | 'gemini_live';
+export type RealtimeBenchmarkProviderId = 'openai_realtime' | 'gemini_live' | 'gpt_live';
 export type RealtimeBenchmarkMode = 'deterministic' | 'lab-live' | 'field-live';
 
 export interface RealtimeBenchmarkScript {

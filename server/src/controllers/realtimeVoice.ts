@@ -14,6 +14,7 @@ import {
   RealtimeVoiceTurnSupersededError,
 } from '../services/realtimeVoiceSession';
 import { getRealtimeProviderRouter } from '../voice/realtimeProviderRouter';
+import { liveEnabled } from '../voice/gptLiveProvider';
 import { realtimeVoice } from '../config';
 
 function ownedSession(req: AuthRequest, res: Response): DriveSession | null {
@@ -54,7 +55,9 @@ export async function realtimeVoiceConnectHandler(req: AuthRequest, res: Respons
   const benchmarkProvider = req.body?.benchmarkProvider;
   if (benchmarkProvider !== undefined) {
     if (!realtimeVoice.nativeBenchmarkProviderOverrideEnabled ||
-        (benchmarkProvider !== 'openai' && benchmarkProvider !== 'gemini')) {
+        (liveEnabled() && benchmarkProvider !== 'gpt_live') ||
+        (benchmarkProvider !== 'openai' && benchmarkProvider !== 'gemini' && benchmarkProvider !== 'gpt_live') ||
+        (benchmarkProvider === 'gpt_live' && (!liveEnabled() || transport !== 'native' || session.params.mode !== 'walking'))) {
       res.status(403).json({ error: 'Native benchmark provider override is disabled' });
       return;
     }
@@ -63,9 +66,9 @@ export async function realtimeVoiceConnectHandler(req: AuthRequest, res: Respons
     const result = await voiceSession(session).connect({
       transport,
       clientSdp,
-      ...(benchmarkProvider ? { providerId: benchmarkProvider as 'openai' | 'gemini' } : {}),
+      ...(benchmarkProvider ? { providerId: benchmarkProvider as 'openai' | 'gemini' | 'gpt_live' } : {}),
     });
-    res.json(result);
+    res.set('Cache-Control','private, no-store').json(result);
   } catch {
     res.status(503).json({ error: 'Realtime voice is temporarily unavailable' });
   }
@@ -113,7 +116,7 @@ export async function realtimeVoiceCloseHandler(req: AuthRequest, res: Response)
     res.json({ ok: true, generation: 0, state: 'closed' });
     return;
   }
-  await realtime.close('client_closed');
+  await realtime.close('client_closed',req.body?.receipt);
   const snapshot = realtime.snapshot();
   res.json({ ok: true, generation: snapshot.generation, state: snapshot.state });
 }

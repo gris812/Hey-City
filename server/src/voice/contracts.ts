@@ -100,7 +100,7 @@ export interface RealtimeClientConnectionBase {
 
 export type RealtimeClientConnection = RealtimeClientConnectionBase & {
   connection:
-    | { kind: 'webrtc_answer'; answerSdp: string }
+    | { kind: 'webrtc_answer'; answerSdp: string; standby?: boolean }
     | { kind: 'websocket_ephemeral'; url: string; token: string }
     | { kind: 'deterministic' };
 };
@@ -111,7 +111,7 @@ export type RealtimeClientCommand =
   | { type: 'cancel_response' }
   | { type: 'close'; reason: RealtimeCloseReason };
 
-export type GroundedRenderingSupport = 'inspectable_verbatim' | 'contract_only_benchmark_required';
+export type GroundedRenderingSupport = 'tts_only' | 'inspectable_verbatim' | 'contract_only_benchmark_required';
 
 export interface RealtimeProviderSession {
   readonly providerSessionId: string;

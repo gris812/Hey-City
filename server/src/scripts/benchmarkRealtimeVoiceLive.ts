@@ -35,8 +35,8 @@ async function main(): Promise<void> {
   }
   const drivers = await loaded.createDrivers();
   const providers = new Set(drivers.map(driver => driver.provider));
-  if (!providers.has('openai_realtime') || !providers.has('gemini_live')) {
-    throw new Error('Live benchmark driver must provide both OpenAI Realtime and Gemini Live');
+  if (!providers.has('openai_realtime') || !providers.has('gemini_live') || !providers.has('gpt_live')) {
+    throw new Error('Live benchmark driver must provide GPT-Live, OpenAI Realtime and Gemini Live');
   }
   const report = await runRealtimeBenchmark(drivers, loaded.environment);
   process.stdout.write(`${JSON.stringify({ status: report.comparable ? 'PASS' : 'FAIL', report }, null, 2)}\n`);

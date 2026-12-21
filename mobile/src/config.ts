@@ -1,5 +1,8 @@
 const RAW_API_BASE = process.env.EXPO_PUBLIC_API_URL?.trim();
 const API_BASE = (RAW_API_BASE || 'http://localhost:4000').replace(/\/$/, '');
+const PILOT = process.env.EXPO_PUBLIC_M4_PROFILE === 'voice-pilot' &&
+  API_BASE === 'https://staging-api.heycity.stolbergco.com' &&
+  /^[0-9a-f]{40}$/.test(process.env.EXPO_PUBLIC_GIT_SHA ?? '');
 const IS_DEV = typeof __DEV__ !== 'undefined' && __DEV__;
 
 export const config = {
@@ -7,9 +10,9 @@ export const config = {
   apiBaseExplicit: Boolean(RAW_API_BASE),
   buildSha: process.env.EXPO_PUBLIC_GIT_SHA?.trim() || 'unstamped',
   pingIntervalSec: 10,
-  /** Development-build field control only; never exposed as a production preference. */
+  standalonePilot: PILOT,
   m4NativeBenchmarkEnabled:
-    IS_DEV && process.env.EXPO_PUBLIC_M4_NATIVE_BENCHMARK_ENABLED === 'true',
+    (IS_DEV || PILOT) && process.env.EXPO_PUBLIC_M4_NATIVE_BENCHMARK_ENABLED === 'true',
 };
 
 export function apiConfigurationProblem(): string | null {

@@ -223,6 +223,16 @@ interface RealtimeUserTurn {
 
 Only final turns are submitted to M3 ConversationService.
 
+### GPT-Live client delegation adapter (internal pilot, #54)
+
+[Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live) uses server-side JSON SDP exchange at `POST /v1/live/sessions`. The experimental adapter requires send-only microphone audio and a receive-only answer. Reject other negotiations before attaching remote media. No video, provider recording or permanent credentials in the app.
+
+[Client delegation](https://developers.openai.com/api/docs/guides/live-delegation) has no final transcript event. Buffer caller deltas locally by time. A client delegation ID and offset fence one candidate turn, with a bounded late-fragment grace interval. Acknowledge with silent thinking and use the unchanged ID as the existing voice turn ID. Discard duplicates, stale fragments and superseded work. This is a grouping heuristic pending live validation. It does not prove transcription completeness.
+
+The provider capability `tts_only` routes only approved M3 text to the existing SpeechProvider once. Live can speak independently and paraphrase commentary. No remote output track may reach the speaker. Keep the original moment suspended across follow-ups. Stop capture and release audio before honoring M3 resume or abandon. Verify actual playback separately.
+
+The optional close receipt carries cumulative provider seconds, finalization status, startup, estimated active/standby durations and delegation count. M3 tool count and attributed work costs stay server-side. A missing final event is unconfirmed. Do not sum snapshots or interpret a playback callback as an acoustic measurement.
+
 Do not persist raw audio or raw transcript in product telemetry.
 
 If the provider emits partial transcripts, they are transport-only and ephemeral.

@@ -290,6 +290,10 @@ export async function pingSession(
   const selectionRevision = session.selectionRevision;
   const now = timestamp || Date.now();
   const activeMode = updateSessionMode(session, speedKmh, now, accuracyMeters);
+  if (session.realtimeVoiceSession?.snapshot().providerId === 'gpt_live' &&
+      (activeMode !== 'walking' || !(speedKmh >= 0 && speedKmh <= discoveryConfig.walkingMaxSpeedKmh))) {
+    void session.realtimeVoiceSession.close('client_closed');
+  }
   const movement = createMovementContext({
     latitude: lat,
     longitude: lng,

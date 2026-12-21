@@ -1,3 +1,4 @@
+import { config } from '../config';
 import { RouteChoice } from '../components/explore/RouteChoice';
 import { isStoryAutoSuppressed } from '../features/live/storyAvailabilityCache';
 import { explorePlaybackTarget } from '../presentation/livePresentation';
@@ -812,7 +813,7 @@ export function LiveScreen() {
           voiceLabel={preferences.appLanguage === 'ru'
             ? (realtimeVoiceState === 'closed' ? 'Говорить' : 'Закончить')
             : (realtimeVoiceState === 'closed' ? 'Talk' : 'End voice')}
-          onToggleVoice={realtimeBenchmarkEnabled && movementMode === 'walking' && identity.status === 'authenticated' && !driveView && backendWalkingStoryVisible ? () => {
+          onToggleVoice={realtimeBenchmarkEnabled && !!realtimeBenchmarkProvider && movementMode === 'walking' && identity.status === 'authenticated' && !driveView && backendWalkingStoryVisible ? () => {
             if (realtimeVoiceState === 'closed' || realtimeVoiceState === 'error' || realtimeVoiceState === 'permission_error') {
               void activateRealtimeVoice();
             } else {
@@ -1282,7 +1283,7 @@ export function LiveScreen() {
 
             <Text style={styles.benchmarkSectionTitle}>Provider</Text>
             <View style={styles.benchmarkChoiceRow}>
-              {(['openai', 'gemini'] as const).map(provider => (
+              {(['openai', 'gemini', 'gpt_live'] as const).filter(provider=>!config.standalonePilot || provider==='gpt_live').map(provider => (
                 <TouchableOpacity
                   key={provider}
                   style={[
@@ -1297,7 +1298,7 @@ export function LiveScreen() {
                       realtimeBenchmarkProvider === provider && styles.benchmarkChoiceTextSelected,
                     ]}
                   >
-                    {provider === 'openai' ? 'OpenAI' : 'Gemini'}
+                    {provider === 'openai' ? 'Realtime' : provider === 'gemini' ? 'Gemini' : 'GPT-Live'}
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -1321,10 +1322,10 @@ export function LiveScreen() {
 
             <View style={styles.benchmarkSummaryCard}>
               <Text style={styles.benchmarkSummaryText}>
-                {realtimeBenchmarkProvider ? (realtimeBenchmarkProvider === 'openai' ? 'OpenAI' : 'Gemini') : 'Select provider'} · {realtimeBenchmarkScenario}
+                {realtimeBenchmarkProvider ? (realtimeBenchmarkProvider === 'openai' ? 'OpenAI' : realtimeBenchmarkProvider === 'gemini' ? 'Gemini' : 'GPT-Live 1.2 + TTS') : 'Select provider'} · {realtimeBenchmarkScenario}
               </Text>
               <Text style={styles.aheadDebugMuted}>
-                Talk becomes available when a story is active. Run the same scenario for both providers.
+                Use scripted questions while parked or walking. Tap Talk during a story. End voice to resume. Export includes test transcripts.
               </Text>
             </View>
 

@@ -5,6 +5,14 @@ Realtime microphone streaming uses native modules: OpenAI uses
 ephemeral WebSocket. Expo Go does not contain these modules, so M4 voice must be
 tested with a development/native build.
 
+## Internal audio-only pilot for issue #54
+
+Use the dedicated `voice-pilot` profile through the approved main-only iOS dispatch. Match the app SHA, staging SHA, ordinary preview approval and separate `IOS_VOICE_PILOT_APPROVED_SHA`. The default preview remains off. Staging needs authenticated sessions, PostgreSQL, the existing server credential, the M4 override gate and an explicitly approved `M4_LIVE_SMOKE_USD` (default 0, ceiling 2). A smoke campaign restricts overrides to GPT-Live. Leave the default provider unchanged. A positive budget is not sufficient without the override gate.
+
+Each launch checks model access before reserving $0.50 in the usage ledger under a transaction lock. No refunds on failed starts. At most four reservations per $2 within ledger retention. Disable the gate after the run. Five turns, 120 s maximum, 25 s local idle. Optional speech-wake standby after 8 s. Reservations bound admissions, not a vendor invoice. Reconcile the audio estimate and M3, search and TTS usage separately. [Official cost guide](https://developers.openai.com/api/docs/guides/voice-latency-cost).
+
+While parked, sign in, use Walking mode with a current GPS fix and start a real story. Select GPT-Live in M4, then Talk. Ask about the current subject, its importance and a nearby place. Interrupt with a correction and request resume. Verify the exact audio position, guide, approved text, unchanged moment and no extra completion. Test permission denial, interruptions, movement, background and network loss. Use scripted inputs only. The optional local benchmark export includes test text. Product telemetry excludes transcripts, raw audio, GPS and credentials. See the M4 benchmark baseline for B1–B6.
+
 ## Physical iPhone API requirement
 
 Metro tunnel only delivers JavaScript. It does **not** make the Hey City API

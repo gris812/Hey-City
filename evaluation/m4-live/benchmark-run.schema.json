@@ -31,7 +31,7 @@
           "trialId": { "type": "string" },
           "scenario": { "enum": ["B1", "B2", "B3", "B4", "B5", "B6"] },
           "repetition": { "type": "integer", "minimum": 1 },
-          "provider": { "enum": ["openai", "gemini"] },
+          "provider": { "enum": ["openai", "gemini", "gpt_live"] },
           "model": { "type": "string" },
           "guide": { "type": "string" },
           "language": { "enum": ["ru", "en"] },
@@ -42,6 +42,19 @@
           "approvedM3AnswerText": { "type": "string" },
           "providerOutputTranscript": { "type": "string" },
           "factualComparison": { "enum": ["exact", "near-verbatim", "paraphrased", "omission", "added factual claim", "unverifiable"] },
+          "liveReceipt": {
+            "type": "object", "additionalProperties": false,
+            "required": ["confirmed", "reason", "activeSeconds", "standbySeconds", "startupMs", "delegations"],
+            "properties": {
+              "confirmed": { "type": "boolean" },
+              "reason": { "enum": ["close_requested", "expired", "content", "remote_hangup", "other", "unconfirmed"] },
+              "seconds": { "type": "number", "minimum": 0 },
+              "activeSeconds": { "type": "number", "minimum": 0 },
+              "standbySeconds": { "type": "number", "minimum": 0 },
+              "startupMs": { "type": "number", "minimum": 0 },
+              "delegations": { "type": "integer", "minimum": 0 }
+            }
+          },
           "usage": { "type": "object" },
           "humanScore": { "type": "object" },
           "notes": { "type": "string", "maxLength": 500 }
