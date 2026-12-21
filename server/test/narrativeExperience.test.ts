@@ -71,7 +71,14 @@ async function run() {
     const input = { poiId: museum.providerId, placeName: museum.name, mode: 'vehicle' as const,
       guideId, themeTags: ['mixed'], targetDurationSec: 30 };
     const evidence = {...reviewed, items: [...generic.items, ...reviewed.items]};
-    const {plan} = prepareNarrative(input, evidence, {level: 'short', language: 'en'});
+    const {plan, brief} = prepareNarrative(input, evidence, {level: 'short', language: 'en'});
+    assert.equal(plan.moment.delivery, 'brief_story');
+    assert.equal(brief.depth, undefined);
+    assert.equal(plan.evidenceRefs.length, 4);
+    assert(brief.evidence.items.length > plan.evidenceRefs.length, 'keep full evidence for continuation');
+    const walk = prepareNarrative({...input, mode: 'walking'}, evidence, {level: 'short', language: 'ru'});
+    assert.equal(walk.plan.moment.delivery, 'deep_story');
+    assert(walk.plan.evidenceRefs.length > plan.evidenceRefs.length);
     const claims = plan.evidenceRefs.map(id => evidence.items.find(item => item.id === id)!.claim);
     assert.match(claims[0], /two M38 Jeeps.*Amerika/);
     assert.match(evidence.items.find(item => item.id === plan.evidenceRefs[0])!.sourceUrl!, /1011now/);

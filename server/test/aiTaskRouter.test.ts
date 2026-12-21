@@ -9,7 +9,10 @@ import type {
 } from '../src/ai/generativeProvider';
 import { NarrativeGenerator } from '../src/services/narrativeGenerator';
 import { OpenAIGenerativeProvider } from '../src/ai/openAiGenerativeProvider';
-import { openai } from '../src/config';
+import { generationFailureCode } from '../src/services/narration';
+import { stagingGenerationDetails, StorySelectionError } from '../src/services/selectedStory';
+import { StoryRejection } from '../src/services/storyQa';
+import { openai, server } from '../src/config';
 import { fixture } from './narrativeFixtures';
 
 class StubProvider implements GenerativeProvider {
@@ -88,6 +91,38 @@ async function run(): Promise<void> {
     assert.equal(raw.text,'Здесь город встречается с рекой.','parse the real REST message envelope, not SDK-only output_text');
     await assert.rejects(generator.generate(fixture({id:'wrong_language',language:'ru'})),/language mismatch/);
     await assert.rejects(fallbackGenerator.generate(fixture({id:'no_raw_source',language:'ru'})),/Рассказ пока не готов/);
+
+    const liveAdapter = new NarrativeGenerator(new AITaskRouter([new OpenAIGenerativeProvider()], {...routes, final_storytelling:'openai'}));
+    for (const [status, body, code] of [
+      [200, {status:'incomplete', incomplete_details:{reason:'max_output_tokens'},output_text:'partial'}, 'provider_output_limit'],
+      [200, {status:'incomplete', incomplete_details:{reason:'private reason'}}, 'provider_incomplete'],
+      [200, {status:'completed'}, 'provider_empty'],
+      [429, {message:'private response'}, 'provider_rate_limit'],
+      [502, {message:'private response'}, 'provider_http'],
+    ] as const) {
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return new Response(JSON.stringify(body), {status}); };
+      await assert.rejects(liveAdapter.generate(fixture({id:code,language:'ru'})), error => {
+        assert.equal(generationFailureCode(error), code);
+        assert.doesNotMatch(String(error), /private|partial/);
+        return true;
+      });
+      assert.equal(calls, 1);
+    }
+    assert.equal(generationFailureCode(new Error('private reason')), 'generation_internal');
+    assert.equal(generationFailureCode(new Error('timeout')), 'provider_timeout');
+    const rejection = new StoryRejection('duration', 'private prompt');
+    const failure = new StorySelectionError(503, 'Unavailable', undefined, 'generation', false, generationFailureCode(rejection));
+    const previousEnv = server.nodeEnv;
+    try {
+      server.nodeEnv = 'production';
+      assert.deepEqual(stagingGenerationDetails(failure), {});
+      server.nodeEnv = 'staging';
+      assert.deepEqual(stagingGenerationDetails(failure), {generationFailure:'qa_duration'});
+      assert.deepEqual(stagingGenerationDetails(new StorySelectionError(503,'Unavailable',undefined,'transient',true)), {});
+      Object.assign(failure, {generationFailure:'provider_private'});
+      assert.deepEqual(stagingGenerationDetails(failure), {});
+    } finally { server.nodeEnv = previousEnv; }
   } finally {globalThis.fetch=savedFetch;openai.apiKey=savedKey;}
 
   console.log('aiTaskRouter tests passed');

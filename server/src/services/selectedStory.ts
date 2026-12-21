@@ -1,6 +1,6 @@
 import { getSession, recordSessionStoryStarted, recordSessionSuperseded } from './driveSession';
 import { resolveStoryDiscoveries } from './storyDiscoveries';
-import { aheadDiscovery as discoveryLimits } from '../config';
+import { aheadDiscovery as discoveryLimits, server } from '../config';
 import { sessionStoryDiscoveryCandidates, sessionDiscoveryCandidate } from './aheadDiscovery';
 import { retrieveDiscoveryKnowledge, unavailableEvidenceTtl, type KnowledgeResult } from './discoveryKnowledge';
 import { selectedStoryPlan } from './selectedStoryPlan';
@@ -10,13 +10,19 @@ import { EvidenceBundle, publicAttribution, specificCallbackTopics, storyAvailab
 import { canonicalGuideId } from './guidePolicy';
 import { isCircuitOpen } from './budget';
 import type { SelectedStoryResult, StoryAvailability, StoryFailureClass } from '@heycity/shared';
-import { generateIdentification, generateNarrationFromPlan, resolveCompletedNarrationAudio, isStoryTimeout } from './narration';
-import { recordNarrativeStage } from './usage';
+import { generateIdentification, generateNarrationFromPlan, resolveCompletedNarrationAudio, isStoryTimeout, generationFailureCode } from './narration';
+import { isGenerationFailureCode, recordNarrativeStage } from './usage';
 
 let selectedMomentSequence = 0;
 
+export function stagingGenerationDetails(error: StorySelectionError) {
+  return server.nodeEnv === 'staging' && error.status === 503 && isGenerationFailureCode(error.generationFailure)
+    ? { generationFailure: error.generationFailure } : {};
+}
+
 export class StorySelectionError extends Error {
-  constructor(public status: number, message: string, public evidenceTtlMs?: number, public failureClass?: StoryFailureClass, public retryableBeforeGeneration = false) { super(message); }
+  constructor(public status: number, message: string, public evidenceTtlMs?: number, public failureClass?: StoryFailureClass, public retryableBeforeGeneration = false,
+    public generationFailure?: ReturnType<typeof generationFailureCode>) { super(message); }
 }
 
 export function classifyKnowledgeRefusal(knowledge: KnowledgeResult): StoryFailureClass {
@@ -177,7 +183,8 @@ async function prepareSelectedStory(id: string, userId: string, poiId: string, l
       status: request.signal.aborted ? 'superseded' : failureClass === 'insufficient_evidence' ? 'unavailable' : 'failed',
       failureClass: request.signal.aborted ? undefined : failureClass, latencyMs: Date.now() - requestedAt }, userId);
     if (request.signal.aborted || error instanceof StorySelectionError) throw error;
-    throw new StorySelectionError(503, 'Story temporarily unavailable', undefined, failureClass, phase !== 'generation');
+    throw new StorySelectionError(503, 'Story temporarily unavailable', undefined, failureClass, phase !== 'generation',
+      phase === 'generation' ? generationFailureCode(error) : undefined);
   } finally {
     if (session.storyRequest === request) {session.storyRequest = undefined; session.selectedRequestId = undefined; if (!succeeded) session.alreadyListening = false;}
   }

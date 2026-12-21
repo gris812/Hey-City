@@ -26,6 +26,12 @@ export function isStoryTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || /\b(timed out|timeout)\b/i.test(error.message));
 }
 
+export function generationFailureCode(error: unknown) {
+  if (error instanceof StoryRejection) return `qa_${error.reason}` as const;
+  if (error instanceof NarrativeProviderFailure) return `provider_${error.kind}` as const;
+  return isStoryTimeout(error) ? 'provider_timeout' : 'generation_internal';
+}
+
 export interface GenerateNarrationInput {
   poiId: string;
   placeName: string;
@@ -144,8 +150,7 @@ export async function generateNarrationFromPlan(
     signal: input.signal,
   }).catch(async error => {
     await recordNarrativeStage({ ...input.trace, stage: 'generation',
-      failure: error instanceof StoryRejection ? 'qa_' + error.reason : error instanceof NarrativeProviderFailure ? 'provider_failed'
-        : isStoryTimeout(error) ? 'provider_timeout' : 'generation_internal',
+      failure: generationFailureCode(error),
       status: input.signal?.aborted ? 'superseded' : 'failed', failureClass: input.signal?.aborted ? undefined : isStoryTimeout(error) ? 'transient' : 'generation', latencyMs: Date.now() - generationStarted }, input.userId);
     throw error;
   });

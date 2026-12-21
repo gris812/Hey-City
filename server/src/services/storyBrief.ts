@@ -3,7 +3,7 @@ import { narrativeV2 } from '../config';
 import { NARRATIVE_FORBIDDEN_PATTERNS, narrativeAngle, narrativeBeatKinds, narrativeBeatObjective } from '../policies/narrativeQualityPolicy';
 import { EvidenceBundle, InsufficientEvidenceError, selectedEvidenceItems, specificCallbackTopics, storyAvailability, verifiedItems } from './evidence';
 import { GuidePolicy } from './guidePolicy';
-import { isCityNarrativeCategory, prioritizeClaims, selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
+import { isCityNarrativeCategory, prioritizeClaims, selectNarrativeDepth, vehicleLandmarkClaimLimit } from '../policies/narrativeDepthPolicy';
 import type { JourneyContext, JourneyCallback } from './journeyContext';
 
 export interface StoryContinuationState {
@@ -54,13 +54,15 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
   const items = verifiedItems(evidence);
   const used = new Set(journey?.usedEvidenceRefs ?? []);
   const preferredItems = selectedEvidenceItems(evidence, policy.id, options.level, Boolean(continuation), prior?.selectedEvidenceRefs);
-  const depth = continuation ? undefined : selectNarrativeDepth(evidence.category, items.filter(item => !used.has(item.id)));
+  const overview = continuation ? undefined : selectNarrativeDepth(evidence.category, items.filter(item => !used.has(item.id)));
+  const compact = input.mode === 'vehicle' && overview?.scale === 'landmark';
+  const depth = compact ? undefined : overview;
   const unusedItems = (used.size && !continuation && options.level !== 'auto'
     ? prioritizeClaims(items).filter(item => !used.has(item.id)).slice(0, options.level === 'short' ? 2 : undefined)
     : preferredItems.filter(item => !used.has(item.id)));
   // An explicit user choice may replay an already-heard story; automatic narration may not.
   // A continuation always uses M1's strictly unused short-segment evidence selection.
-  const selectedItems = depth?.items ?? (continuation ? preferredItems :
+  const selectedItems = compact ? overview.items.slice(0, vehicleLandmarkClaimLimit) : depth?.items ?? (continuation ? preferredItems :
     unusedItems.length >= narrativeV2.shortMinClaims ? unusedItems :
       options.level === 'auto' ? [] : preferredItems);
   if (selectedItems.length < (continuation ? narrativeV2.continuationMinClaims : narrativeV2.shortMinClaims)) throw new InsufficientEvidenceError();
@@ -81,6 +83,6 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
       usedEvidenceRefs: [...used], callback,
       recentNarrativeSignatures: [...journey.recent.narrativeSignatures],
     } } : {}),
-    constraints: { targetDurationSec: depth && (input.mode !== 'vehicle' || depth.scale === 'city') ? depth.targetDurationSec : input.targetDurationSec, language: options.language, forbiddenPatterns: [...NARRATIVE_FORBIDDEN_PATTERNS] },
+    constraints: { targetDurationSec: depth?.targetDurationSec ?? input.targetDurationSec, language: options.language, forbiddenPatterns: [...NARRATIVE_FORBIDDEN_PATTERNS] },
   };
 }

@@ -54,3 +54,6 @@ export function selectNarrativeDepth(category: string, items: EvidenceItem[]) {
   }
   return undefined;
 }
+
+// A driving segment needs a small choice of supporting facts, not a multi-theme overview.
+export const vehicleLandmarkClaimLimit = 4;
