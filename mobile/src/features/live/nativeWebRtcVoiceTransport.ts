@@ -35,20 +35,29 @@ export class NativeWebRtcVoiceTransport implements RealtimeVoiceTransport {
   }
 
   async createClientOffer(): Promise<string> {
-    this.peer = new RTCPeerConnection();
-    this.stream = await mediaDevices.getUserMedia({ audio: true, video: false });
+    const peer = this.peer = new RTCPeerConnection();
+    const stream = await mediaDevices.getUserMedia({ audio: true, video: false });
+    if (this.peer !== peer) {
+      for (const track of stream.getTracks()) track.stop();
+      throw new Error('capture_cancelled');
+    }
+    this.stream = stream;
+    peer.onconnectionstatechange = () => {
+      if (this.peer === peer && peer.connectionState === 'failed') this.emit({type:'closed'});
+    };
     for (const track of this.stream.getTracks()) {
       track.enabled = false;
       this.peer.addTrack(track, this.stream);
     }
     this.channel = this.peer.createDataChannel('hey-city-realtime-events');
     this.channel.onmessage = (event: { data?: unknown }) => {
-      if (typeof event.data !== 'string') return;
+      if (this.peer !== peer || typeof event.data !== 'string') return;
       const normalized = this.codec.decode(event.data);
       if (normalized) this.emit(normalized);
     };
     const offer = await this.peer.createOffer({ offerToReceiveAudio: true });
-    await this.peer.setLocalDescription(offer);
+    if (this.peer !== peer) throw new Error('offer_cancelled');
+    await peer.setLocalDescription(offer);
     return offer.sdp ?? '';
   }
 
@@ -98,8 +107,9 @@ export class NativeWebRtcVoiceTransport implements RealtimeVoiceTransport {
     this.stream = undefined;
     this.channel?.close();
     this.channel = undefined;
-    this.peer?.close();
+    const peer = this.peer;
     this.peer = undefined;
+    peer?.close();
     this.handlers.clear();
   }
 

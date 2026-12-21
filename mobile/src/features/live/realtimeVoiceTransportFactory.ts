@@ -1,14 +1,15 @@
 import type { RealtimeVoiceTransport } from './realtimeVoice';
-import { NativeWebRtcVoiceTransport } from './nativeWebRtcVoiceTransport';
-import { OpenAIRealtimeCodec } from './openAIRealtimeCodec';
-import { NativeGeminiVoiceTransport } from './nativeGeminiVoiceTransport';
-
 export type NativeBenchmarkProvider = 'openai' | 'gemini';
 
 /** The only provider-specific mobile selection point. Product lifecycle/UI remain neutral. */
-export function createNativeRealtimeVoiceTransport(
+export async function createNativeRealtimeVoiceTransport(
   benchmarkProvider?: NativeBenchmarkProvider,
-): RealtimeVoiceTransport {
-  if (benchmarkProvider === 'gemini') return new NativeGeminiVoiceTransport();
+): Promise<RealtimeVoiceTransport> {
+  if (benchmarkProvider === 'gemini') {
+    const {NativeGeminiVoiceTransport} = await import('./nativeGeminiVoiceTransport');
+    return new NativeGeminiVoiceTransport();
+  }
+  const {NativeWebRtcVoiceTransport} = await import('./nativeWebRtcVoiceTransport');
+  const {OpenAIRealtimeCodec} = await import('./openAIRealtimeCodec');
   return new NativeWebRtcVoiceTransport(new OpenAIRealtimeCodec());
 }

@@ -142,6 +142,12 @@ export function useDriveDiscoverySession(input: {
   const [realtimeBenchmarkProvider, setRealtimeBenchmarkProvider] = useState<NativeBenchmarkProvider | null>(null);
   const [realtimeBenchmarkScenario, setRealtimeBenchmarkScenario] = useState<M4BenchmarkScenario>('B1');
   const [realtimeBenchmarkExportStatus, setRealtimeBenchmarkExportStatus] = useState<string | null>(null);
+  useEffect(()=>{
+    if (!config.m4NativeBenchmarkEnabled) return;
+    void SecureStore.getItemAsync('heycity.m4.stage').then(last=>{
+      if (last) setRealtimeBenchmarkExportStatus(status=>status ?? 'Previous M4 phase · '+last);
+    }).catch(()=>{});
+  },[]);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -207,6 +213,9 @@ export function useDriveDiscoverySession(input: {
   const conversationPlaybackRef = useRef(new ConversationPlayback());
   const conversationTurnRevisionRef = useRef(0);
   const pendingResumeRef = useRef<ResumeDirective | null>(null);
+  const voiceAttempt = useRef(0);
+  const requestingPermission = useRef(false);
+  const pendingFallbackStop = useRef<(() => Promise<void>) | undefined>(undefined);
   const realtimeVoiceRef = useRef<RealtimeVoiceClientSession | null>(null);
   const realtimeBenchmarkRecorderRef = useRef<M4NativeBenchmarkRecorder | null>(null);
   const realtimeBenchmarkRepetitionRef = useRef<Record<string, number>>({});
@@ -684,6 +693,7 @@ export function useDriveDiscoverySession(input: {
       console.info(JSON.stringify({ event: 'native_drive_app_state', state, hasStory: Boolean(activeMomentIdRef.current) }));
       if (state === 'active') void runPing();
       else {
+        if (state === 'background' || !requestingPermission.current) ++voiceAttempt.current;
         void checkpoint();
         const voice = realtimeVoiceRef.current;
         realtimeVoiceRef.current = null;
@@ -849,7 +859,14 @@ export function useDriveDiscoverySession(input: {
   }, [guestId, sessionId]);
 
   const activateRealtimeVoice = useCallback(async (): Promise<boolean> => {
-    const activationAllowed = () => Boolean(sessionId) && activeSessionIdRef.current === sessionId &&
+    if (requestingPermission.current) return false;
+    const attempt = ++voiceAttempt.current;
+    // Persist only build and lifecycle phase so a native crash cannot erase the last boundary.
+    const mark = async (phase:string) => {
+      if (!config.m4NativeBenchmarkEnabled) return;
+      await SecureStore.setItemAsync('heycity.m4.stage',JSON.stringify({build:config.buildSha,phase,at:Date.now()})).catch(()=>{});
+    };
+    const activationAllowed = () => mounted.current && attempt === voiceAttempt.current && Boolean(sessionId) && activeSessionIdRef.current === sessionId &&
       canActivateInteractiveVoice({ benchmark: config.m4NativeBenchmarkEnabled,
         foreground: AppState.currentState === 'active', mode: movementModeRef.current, authenticated: identity.status === 'authenticated' });
     if (!sessionId || !activationAllowed()) return false;
@@ -870,6 +887,16 @@ export function useDriveDiscoverySession(input: {
           setSessionError('Select OpenAI or Gemini in the M4 benchmark control before Talk.');
           return false;
         }
+        await mark('microphone_permission');
+        if (!activationAllowed()) return false;
+        requestingPermission.current = true;
+        const permission = await Audio.requestPermissionsAsync().finally(()=>{ requestingPermission.current = false; });
+        if (!permission.granted || !activationAllowed()) {
+          if (!permission.granted) setRealtimeVoiceState('permission_error');
+          await mark('permission_or_focus_denied');
+          return false;
+        }
+        await mark('transport_loading');
         const [{ RealtimeVoiceClientSession }, { createNativeRealtimeVoiceTransport }] = await Promise.all([
           import('./realtimeVoice'),
           import('./realtimeVoiceTransportFactory'),
@@ -878,7 +905,8 @@ export function useDriveDiscoverySession(input: {
           ? realtimeBenchmarkProvider ?? undefined
           : undefined;
         if (!activationAllowed()) return false;
-        const transport = createNativeRealtimeVoiceTransport(benchmarkProvider);
+        const transport = await createNativeRealtimeVoiceTransport(benchmarkProvider);
+        if (!activationAllowed()) return false;
         if (benchmarkProvider) {
           const [benchmark, nativeBenchmark] = await Promise.all([
             import('./realtimeVoiceBenchmark'),
@@ -904,7 +932,13 @@ export function useDriveDiscoverySession(input: {
           sessionId,
           transport,
           ...(benchmarkProvider ? { benchmarkProvider } : {}),
-          interruptInitialStory: beginConversation,
+          interruptInitialStory: async onPause => {
+            await mark('pause_original');
+            if (activeSessionIdRef.current !== sessionId || AppState.currentState !== 'active') return false;
+            const interrupted = await beginConversation(onPause);
+            if (interrupted) await mark('native_capture');
+            return interrupted;
+          },
           connect: request => connectRealtimeVoice(sessionId, request),
           submitTurn: realtimeTurn => submitRealtimeVoiceTurn(sessionId, realtimeTurn),
           bargeIn: () => bargeInRealtimeVoice(sessionId),
@@ -918,21 +952,39 @@ export function useDriveDiscoverySession(input: {
           },
           onAnswerComplete: result => applyResumeDirective(result.resume),
           playFallbackAudio: async audioUrl => {
-            await new Promise<void>(async resolve => {
-              try {
-                const { sound } = await Audio.Sound.createAsync({ uri: audioUrl }, { shouldPlay: true }, status => {
-                  if (status.isLoaded && didFinish(status)) resolve();
-                });
-                const previous = conversationSoundRef.current;
-                conversationSoundRef.current = sound;
-                if (previous) await previous.unloadAsync().catch(() => console.warn('native_audio_unload_failed'));
-              } catch {
-                resolve();
-              }
-            });
+            await pendingFallbackStop.current?.();
+            let finish!: () => void;
+            const done = new Promise<void>(resolve=>{finish=resolve;});
+            let sound:Audio.Sound | undefined;
+            const stop = async () => {
+              if (pendingFallbackStop.current === stop) pendingFallbackStop.current = undefined;
+              const old = sound;
+              sound = undefined;
+              if (old) await old.unloadAsync().catch(()=>{});
+              finish();
+            };
+            pendingFallbackStop.current = stop;
+            try {
+              const loaded = await Audio.Sound.createAsync({uri:audioUrl},{shouldPlay:false},status=>{
+                if ((status.isLoaded && didFinish(status)) || (!status.isLoaded && status.error)) finish();
+              });
+              sound = loaded.sound;
+              if (pendingFallbackStop.current !== stop || AppState.currentState !== 'active') return;
+              await sound.playAsync();
+              await done;
+            } finally { await stop(); }
           },
-          onStateChange: setRealtimeVoiceState,
-          onClosed: resumeConversation,
+          stopFallbackAudio: async () => { await pendingFallbackStop.current?.(); },
+          onStateChange: state => {
+            if (mounted.current && activeSessionIdRef.current === sessionId) setRealtimeVoiceState(state);
+            void mark(state);
+          },
+          onClosed: async () => {
+            if (mounted.current && AppState.currentState === 'active' && activeSessionIdRef.current === sessionId) {
+              await Audio.setAudioModeAsync({allowsRecordingIOS:false,playsInSilentModeIOS:true}).catch(()=>{});
+              await resumeConversation();
+            }
+          },
           ...(benchmarkProvider ? {
             onBenchmarkEvent: event => realtimeBenchmarkRecorderRef.current?.record(event),
           } : {}),
@@ -962,6 +1014,8 @@ export function useDriveDiscoverySession(input: {
     }
     const voice = realtimeVoiceRef.current;
     if (!voice || !activationAllowed()) return false;
+    await mark('activation');
+    if (!activationAllowed() || voice !== realtimeVoiceRef.current) return false;
     const activated = await voice.activate();
     if (!activated && config.m4NativeBenchmarkEnabled) {
       realtimeBenchmarkRecorderRef.current?.finishTrial({ notes: 'activation_failed_fail_closed' });
@@ -971,6 +1025,7 @@ export function useDriveDiscoverySession(input: {
   }, [applyResumeDirective, beginConversation, guideId, guideLanguage, identity.status, realtimeBenchmarkProvider, realtimeBenchmarkScenario, resumeConversation, sessionId]);
 
   const closeRealtimeVoiceSession = useCallback(async () => {
+    ++voiceAttempt.current;
     const voice = realtimeVoiceRef.current;
     if (voice) await voice.close().catch(() => {});
     setRealtimeVoiceState('closed');

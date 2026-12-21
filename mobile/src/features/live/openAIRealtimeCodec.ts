@@ -7,6 +7,9 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
   private generation = 0;
   private providerId = 'openai';
   private activeVoiceTurnId?: string;
+  private requestKey?: string;
+  private responseId?: string;
+  private sequence = 0;
   private turnStartedAt?: string;
   private turnEndedAtMs?: number;
   private firstAudioLatencyMs?: number;
@@ -16,8 +19,15 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
   constructor(private readonly now: () => number = Date.now) {}
 
   configure(input: { providerId: string; generation: number }): void {
+    if (this.generation !== input.generation) this.clearResponse();
     this.providerId = input.providerId;
     this.generation = input.generation;
+  }
+
+  private clearResponse() {
+    this.requestKey = undefined;
+    this.responseId = undefined;
+    this.activeVoiceTurnId = undefined;
   }
 
   decode(payload: string): RealtimeClientEvent | null {
@@ -33,6 +43,7 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
     if (type === 'conversation.item.input_audio_transcription.completed') {
       const text = typeof event.transcript === 'string' ? event.transcript.trim() : '';
       if (!text) return null;
+      this.clearResponse();
       this.activeVoiceTurnId = typeof event.item_id === 'string' ? event.item_id : `voice-${Date.now()}`;
       this.turnEndedAtMs = this.now();
       this.firstAudioLatencyMs = undefined;
@@ -50,9 +61,13 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
         },
       };
     }
+    const response = event.response as {id?:string;metadata?:{request?:string};status?:string} | undefined;
     if (type === 'response.created' && this.activeVoiceTurnId) {
+      if (!this.requestKey || response?.metadata?.request !== this.requestKey || !response.id || this.responseId) return null;
+      this.responseId = response.id;
       return { type: 'response_started', generation: this.generation, voiceTurnId: this.activeVoiceTurnId };
     }
+    if (type.startsWith('response.') && (!this.responseId || this.responseId !== (response?.id ?? event.response_id))) return null;
     if ((type === 'response.output_audio.delta' || type === 'response.audio.delta') && this.turnEndedAtMs !== undefined) {
       this.firstAudioLatencyMs ??= Math.max(0, this.now() - this.turnEndedAtMs);
       if (!this.firstAudioEmitted && this.activeVoiceTurnId) {
@@ -82,6 +97,8 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
     }
     if (type === 'response.done' && this.activeVoiceTurnId) {
       const voiceTurnId = this.activeVoiceTurnId;
+      this.clearResponse();
+      if (response?.status && response.status !== 'completed') return {type:'error',code:'response_not_completed'};
       return {
         type: 'response_completed',
         generation: this.generation,
@@ -94,15 +111,18 @@ export class OpenAIRealtimeCodec implements NativeRealtimeEventCodec {
   }
 
   encodeCommand(command: RealtimeClientCommand): string | string[] | undefined {
-    if (command.type === 'close') return undefined;
+    if (command.type === 'close') { this.clearResponse(); return undefined; }
+    this.clearResponse();
     if (command.type === 'cancel_response') {
       return [JSON.stringify({ type: 'response.cancel' }), JSON.stringify({ type: 'output_audio_buffer.clear' })];
     }
     this.activeVoiceTurnId = command.voiceTurnId;
+    this.requestKey = this.generation + '-' + (++this.sequence);
     return JSON.stringify({
       type: 'response.create',
       event_id: `answer_${command.voiceTurnId}`,
       response: {
+        metadata: { request:this.requestKey },
         output_modalities: ['audio'],
         instructions: exactRenderingPrompt(command.text, command.renderingInstructions),
       },

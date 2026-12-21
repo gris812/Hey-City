@@ -58,10 +58,12 @@ export class NativeGeminiVoiceTransport implements RealtimeVoiceTransport {
       this.setupReject = error => finish(() => reject(error));
       socket.onopen = () => socket.send(JSON.stringify({ setup: {} }));
       socket.onmessage = event => {
-        if (typeof event.data === 'string') void this.handleMessage(event.data);
+        if (socket === this.socket && !this.intentionalClose && typeof event.data === 'string')
+          void this.handleMessage(event.data).catch(()=>{ if (socket === this.socket) this.emit({type:'closed'}); });
       };
       socket.onerror = () => this.setupReject?.(new Error('gemini_websocket_error'));
       socket.onclose = () => {
+        if (socket !== this.socket) return;
         this.setupReject?.(new Error('gemini_websocket_closed_before_ready'));
         if (!this.intentionalClose) this.emit({ type: 'closed' });
       };
@@ -70,8 +72,10 @@ export class NativeGeminiVoiceTransport implements RealtimeVoiceTransport {
 
   async startCapture(): Promise<void> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) throw new Error('gemini_websocket_not_ready');
+    const socket = this.socket;
     const existing = await AudioStudioModule.getPermissionsAsync();
     const permission = existing?.granted ? existing : await AudioStudioModule.requestPermissionsAsync();
+    if (this.intentionalClose || this.socket !== socket) throw new Error('capture_cancelled');
     if (!permission?.granted) throw new Error('microphone_permission_denied');
     this.audioSubscription?.remove();
     this.audioSubscription = AudioStudioModule.addListener('AudioData', (payload: AudioDataPayload) => {
@@ -104,6 +108,10 @@ export class NativeGeminiVoiceTransport implements RealtimeVoiceTransport {
       output: { primary: { enabled: false }, compressed: { enabled: false } },
     });
     this.captureStarted = true;
+    if (this.intentionalClose || this.socket !== socket) {
+      await this.stopCapture();
+      throw new Error('capture_cancelled');
+    }
   }
 
   async stopCapture(): Promise<void> {
@@ -148,6 +156,7 @@ export class NativeGeminiVoiceTransport implements RealtimeVoiceTransport {
 
   async close(): Promise<void> {
     this.intentionalClose = true;
+    this.setupReject?.(new Error('capture_cancelled'));
     await this.stopCapture().catch(() => undefined);
     this.clearOutputQueue();
     await this.outputContext?.close().catch(() => undefined);
@@ -189,10 +198,14 @@ export class NativeGeminiVoiceTransport implements RealtimeVoiceTransport {
   }
 
   private async enqueueAudio(base64: string, sampleRate: number): Promise<void> {
+    const response = this.activeResponse;
+    if (!response || this.intentionalClose) return;
     const context = this.outputContext ??= new AudioContext();
     await context.resume();
+    if (response !== this.activeResponse || this.intentionalClose) return;
     const queue = this.outputQueue ??= this.createOutputQueue(context);
     const buffer = await context.decodePCMInBase64(base64, sampleRate, 1, true);
+    if (queue !== this.outputQueue || response !== this.activeResponse || this.intentionalClose) return;
     queue.enqueueBuffer(buffer);
     if (!this.outputQueueStarted) {
       queue.start();
