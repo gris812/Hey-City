@@ -1,3 +1,4 @@
+import { routeUrl, openRoute } from '../src/features/live/navigationHandoff';
 import assert from 'node:assert/strict';
 import { StoryAvailabilityCache } from '../src/features/live/storyAvailabilityCache';
 import { nearbyPresentation, canOpenDriveDetails, driveCategory, drivePlace, drivePlaceAction, driveStory, isDriveMapSelectionRelevant, needsCompactDriveType, shouldUseDrivePresentation } from '../src/presentation/driveView';
@@ -11,6 +12,20 @@ import type { SelectedStoryResult } from '@heycity/shared';
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 async function selections() {
+  const action = { type:'navigation_handoff' as const, destination:{id:'provider-id',name:'Mojave River Valley Museum',latitude:34.8878753,longitude:-117.0238005} };
+  for (const app of ['apple','google','waze'] as const) {
+    const url = routeUrl(action,app)!;
+    assert(url.includes('34.8878753,-117.0238005') && !url.includes('provider-id'));
+    const opened:string[] = [];
+    const links = {canOpenURL:async()=>true,openURL:async (url:string)=>opened.push(url)};
+    assert.equal(await openRoute(action,app,{...links,canOpenURL:async()=>false},()=>true),false);
+    assert.equal(await openRoute(action,app,links,()=>false),false);
+    assert.equal(opened.length,0);
+    assert(await openRoute(action,app,links,()=>true));
+    assert.deepEqual(opened,[url]);
+  }
+  assert.equal(routeUrl({...action,destination:{...action.destination,latitude:99}},'apple'),null);
+
   assert.deepEqual(selectionFailurePresentation('request',422),{kind:'evidence',playbackState:'idle'});
   assert.deepEqual(selectionFailurePresentation('request',503),{kind:'generation',playbackState:'idle'});
   assert.deepEqual(selectionFailurePresentation('stop'),{kind:'playback',playbackState:'error'});

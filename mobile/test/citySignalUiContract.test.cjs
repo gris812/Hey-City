@@ -35,7 +35,7 @@ assert.match(liveSurface, /walking\.searchPlaceholder/, 'Walking Mode has a real
 assert.match(liveSurface, /onOpenGuide/, 'Walking Mode guide portrait opens the guide surface');
 assert.match(exploreHome, /onSelectPlace/, 'Walking POI cards and markers open a place surface');
 assert.match(discoveryPlace, /MapView/, 'Place surface contains an accurate map preview');
-assert.match(live, /destination_place_id/, 'Place surface can open a real Google Maps route');
+assert.match(live, /<RouteChoice/, 'M3 destination requires explicit app selection, coordinate delivery covered by nativeControls');
 assert.match(live, /backendWalkingStoryVisible/, 'Walking Mode renders backend story playback state');
 assert.match(live, /benchmarkPanelOpen/, 'M4 benchmark controls use a dedicated development sheet instead of an inline map panel');
 assert.match(live, /benchmarkBackdrop/, 'M4 benchmark sheet has a focused modal surface');
