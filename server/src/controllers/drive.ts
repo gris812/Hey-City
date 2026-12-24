@@ -1,3 +1,4 @@
+import { startTrial, trialFor } from '../services/factRanking';
 import { cachedStoryEvidenceHint, storyEvidenceRevision } from '../services/discoveryKnowledge';
 import { preparedAudioHint, storyPreparationEnabledFor } from '../services/storyPreparation';
 import { discoveryConfig, poi } from '../config';
@@ -39,6 +40,7 @@ export async function startSession(req: AuthRequest, res: Response): Promise<voi
       typeof pending?.momentId === 'string' && (pending.reason === 'ended' || pending.reason === 'skipped')
         ? { momentId: pending.momentId, reason: pending.reason } : undefined);
     if (recovered) {
+      startTrial(recovered,body.comparisonSha);
       console.info(JSON.stringify({ event: 'drive_journey_resumed', mode: recovered.params.mode }));
       res.json({ sessionId: recovered.id, mode: recovered.params.mode, resumed: true });
       return;
@@ -66,6 +68,7 @@ export async function startSession(req: AuthRequest, res: Response): Promise<voi
   };
 
   const session = createSession(req.user.userId, params);
+  startTrial(session,body.comparisonSha);
   if (user?.historyEnabled) {
     const history = await getRecentJourneyHistory(user.id);
     session.journeyState.hydrateRecentHistory(history);
@@ -136,7 +139,7 @@ export async function pingSessionHandler(req: AuthRequest, res: Response): Promi
     ts,
     accuracy,
     forceAheadRefresh === true,
-    req.body.discoveryOnly === true,
+    req.body.discoveryOnly === true || (trialFor(session)?.revision ?? 0) !== (req.body.comparisonRevision ?? 0),
     dismissedPoiIds
   );
 
@@ -146,7 +149,7 @@ export async function pingSessionHandler(req: AuthRequest, res: Response): Promi
   const hintTarget = suggested ?? (decision?.type === 'target_selected' ? decision.target : undefined);
   const storyEvidenceHint = hintTarget ? await cachedStoryEvidenceHint(hintTarget).catch(() => undefined) : undefined;
   const preparedAudio = hintTarget ? await preparedAudioHint(session, hintTarget.providerId) : undefined;
-  res.json({ ...result, storyEvidenceRevision, storyEvidenceHint, preparedAudio, storyExperiencePilot: storyPreparationEnabledFor(session.userId) || undefined });
+  res.json({ ...result, comparisonRevision: trialFor(session)?.revision, storyEvidenceRevision, storyEvidenceHint, preparedAudio, storyExperiencePilot: storyPreparationEnabledFor(session.userId) || undefined });
 }
 
 export async function forceAheadDiscoveryRefresh(req: AuthRequest, res: Response): Promise<void> {

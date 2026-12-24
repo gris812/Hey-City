@@ -123,3 +123,23 @@ SELECT metadata->>'sourceSha' AS source_sha, metadata->>'clientSha' AS client_sh
 FROM first_playback LEFT JOIN reuse ON metadata->>'momentId' = reuse.id
 WHERE metadata ? 'tellLatencyMs'
 GROUP BY 1,2,3;
+
+-- Issue 58. Separate preparation, paired previews and interactive planning.
+-- Report reservations separately: failed calls may not return token usage.
+SELECT metadata->>'sourceSha' AS sha, metadata->>'selected' AS selected_mode,
+  metadata->>'outcome' AS outcome, metadata->>'reason' AS reason,
+  metadata->>'pair' AS preview, metadata->>'background' AS preparation,
+  metadata->>'cacheHit' AS scoring_cache, count(*) AS attempts,
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY (metadata->>'rankingMs')::numeric) AS p50_ms,
+  percentile_cont(0.95) WITHIN GROUP (ORDER BY (metadata->>'rankingMs')::numeric) AS p95_ms
+FROM usage_events WHERE operation='fact_ranking' GROUP BY 1,2,3,4,5,6,7;
+
+SELECT operation, count(*) AS records, sum(input_tokens) AS input_tokens,
+  sum(output_tokens) AS output_tokens, sum(estimated_cost_usd) AS estimated_usd
+FROM usage_events WHERE operation IN ('fact_trial_58_score','fact_trial_58_pair','jev_fact_scoring')
+GROUP BY 1;
+
+SELECT metadata->>'sourceSha' AS sha, metadata->>'sameOpening' AS same_first_two,
+  metadata->>'sameSet' AS same_set, metadata->>'sameOrder' AS same_order,
+  metadata->>'preference' AS preference, count(*) AS reviews
+FROM usage_events WHERE operation='fact_pair_review' GROUP BY 1,2,3,4,5;

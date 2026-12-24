@@ -1,3 +1,4 @@
+import {bindTrial, updateTrialMotion} from './storyTrial';
 import { liveTiming } from './gptLiveCodec';
 import { StoryAvailabilityCache } from './storyAvailabilityCache';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -227,6 +228,25 @@ export function useDriveDiscoverySession(input: {
   const ownerKeyRef = useRef(ownerKey);
   ownerKeyRef.current = ownerKey;
   const sessionOwnerRef = useRef<string | null>(null);
+  useEffect(()=>{
+    if (!sessionId || !config.standalonePilot || identity.status!=='authenticated' || sessionOwnerRef.current!==ownerKey) return;
+    return bindTrial({id:sessionId,revision:0,hold:false,parkedUntil:0,
+      busy:()=>!!activeMomentIdRef.current || explicitSelectionRef.current.isPreparing || activeSessionIdRef.current!==sessionId,
+      invalidate:()=>{
+        if(activeSessionIdRef.current!==sessionId) return;
+        ++requestRevisionRef.current;
+        const selection=explicitSelectionRef.current;
+        if(!activeMomentIdRef.current && (selection.isPreparing || selection.retryablePoiId)){
+          selection.cancel();
+          setPlayback(undefined);
+          setLocalPlaybackState('idle');
+          setSessionError(null);
+        }
+        storyAvailabilityCache.current.replacePreparedAudio(undefined);
+        refreshStoryAvailability(count=>count+1);
+      }});
+  },[sessionId,ownerKey,identity.status]);
+
   const sessionGuestIdRef = useRef<string | undefined>(undefined);
 
   const startSession = useCallback(async () => {
@@ -626,6 +646,7 @@ export function useDriveDiscoverySession(input: {
         const speedKmh = gpsSpeedKmh(loc.coords.speed);
         setLastMotion({ latitude: loc.coords.latitude, longitude: loc.coords.longitude, speedKmh, heading, timestampMs: loc.timestamp, accuracyMeters: loc.coords.accuracy ?? undefined });
         const accuracy = typeof loc.coords.accuracy === 'number' && loc.coords.accuracy > 0 ? loc.coords.accuracy : undefined;
+        updateTrialMotion(sessionId,speedKmh,loc.timestamp,accuracy);
         await syncGuide(sessionId, guestId);
         if (disposed || activeSessionIdRef.current !== sessionId) return;
         const dismissed = dismissedTargets.current;

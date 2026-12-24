@@ -46,7 +46,7 @@ export function createNarrativePlan(input: NarrativePlanInput, brief?: StoryBrie
 
 /** Same plan constructor owns safety in every path, including explicit long requests. */
 export function prepareNarrative(input: NarrativePlanInput, evidence: EvidenceBundle,
-  options: { level: NarrativeLevel; language: string; continuation?: StoryContinuationState; journey?: JourneyContext }) {
+  options: { level: NarrativeLevel; language: string; continuation?: StoryContinuationState; journey?: JourneyContext; ranking?: import('../policies/narrativeDepthPolicy').ClaimRanking }) {
   const policy = guidePolicy(input.guideId);
   const safe = createNarrativePlan({ ...input, guideId: policy.id });
   const brief = buildStoryBrief(safe, evidence, policy, options);

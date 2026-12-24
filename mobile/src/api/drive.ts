@@ -1,3 +1,5 @@
+import {config} from '../config';
+import {acceptRevision, trialLink, trialHolding, trialPayload} from '../features/live/storyTrial';
 import type {
   DrivePingResult,
   StoryFinishReason,
@@ -34,6 +36,7 @@ export async function startDriveSession(params: {
     headers: guestHeaders(guestId),
     body: {
       ...body,
+      ...(config.standalonePilot && !guestId ? {comparisonSha:config.buildSha} : {}),
       voiceId: guideId ? toDriveBackendVoiceId(guideId) : body.voiceId,
     },
   });
@@ -73,11 +76,15 @@ export async function pingDriveSession(
   discoveryOnly = false,
   dismissedPoiIds?: string[]
 ): Promise<PingResult> {
-  return apiFetch<PingResult>('/drive/session/ping', {
+  const link = trialLink();
+  const result = await apiFetch<PingResult & {comparisonRevision?: number}>('/drive/session/ping', {
     method: 'POST',
     headers: guestHeaders(guestId),
-    body: { sessionId, lat, lng, heading, speed, timestamp, accuracyMeters, forceAheadRefresh, discoveryOnly, dismissedPoiIds },
+    body: { sessionId, lat, lng, heading, speed, timestamp, accuracyMeters, forceAheadRefresh, discoveryOnly:discoveryOnly || trialHolding(sessionId), dismissedPoiIds, ...trialPayload(sessionId) },
   });
+  // A switch may have committed just as Settings lost its connection or focus.
+  if (link?.id === sessionId && result.comparisonRevision != null) acceptRevision(link, result.comparisonRevision);
+  return result;
 }
 
 export async function forceAheadDiscoveryRefresh(params: {
@@ -111,7 +118,7 @@ export async function selectDriveStory(params: {
 }): Promise<import('@heycity/shared').SelectedStoryResult> {
   const { sessionId, guestId, signal, ...body } = params;
   return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/select`, {
-    method: 'POST', headers: guestHeaders(guestId), body, signal,
+    method: 'POST', headers: guestHeaders(guestId), body:{...body,...trialPayload(sessionId)}, signal,
   });
 }
 

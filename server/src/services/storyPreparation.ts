@@ -1,3 +1,4 @@
+import { planStory, trialKey } from './factRanking';
 import { createHash, randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import type { DiscoveryCandidate } from '@heycity/shared';
@@ -11,7 +12,7 @@ import { generateNarrationFromPlan, resolveCompletedNarrationAudio, type Generat
 import { narrativeFingerprint } from './narrativeGenerator';
 import { isCityNarrativeCategory } from '../policies/narrativeDepthPolicy';
 import { requestContext } from './requestContext';
-import { selectedStoryPlan } from './selectedStoryPlan';
+import { selectedStoryPlan, selectedStoryPlanner } from './selectedStoryPlan';
 import { recordUsage } from './usage';
 
 type Planned = ReturnType<typeof selectedStoryPlan>;
@@ -50,7 +51,7 @@ export function preparationWindow(etaSeconds: number, textLatencyMs: number, aud
 
 function context(session: DriveSession) {
   const { mode, voiceId, language, narrationStyle, themeTags } = session.params;
-  return JSON.stringify([mode, voiceId, language, narrationStyle, themeTags]);
+  return JSON.stringify([mode, voiceId, language, narrationStyle, themeTags, trialKey(session)]);
 }
 
 function record(job: Pending, candidate: DiscoveryCandidate, stage: Stage, details: { latencyMs?: number; artifactVersion?: string; cacheHit?: boolean; momentId?: string; failureClass?: GenerateNarrationResult['audioFailureClass']; reuseMode?: 'in_progress' | 'audio_ready' | 'text_ready' } = {}) {
@@ -70,6 +71,12 @@ export function invalidateStoryPreparation(session: DriveSession | undefined, pr
     job.controller.abort();
     void record(job, job.candidate, 'expired');
   }
+}
+
+export function resetPreparationVariant(session: DriveSession) {
+  invalidateStoryPreparation(session);
+  const state = sessions.get(session);
+  if (state) state.previousPoi = undefined;
 }
 
 async function preparationFingerprint(planned: Planned, language: string, narrationStyle: string) {
@@ -165,7 +172,10 @@ export function offerStoryPreparation(session: DriveSession, candidate: Discover
     }
     await record(job, candidate, 'evidence_ready');
     const params = { ...session.params };
-    const planned = selectedStoryPlan(session, params, candidate, knowledge.evidence, 'short', false);
+    const planner = selectedStoryPlanner(session, params, candidate, knowledge.evidence, 'short', false);
+    const planned = await requestContext.run({ userId: session.userId, storyCorrelationId: job.id }, () =>
+      planStory(session, planner, params.narrationStyle, true));
+    if (controller.signal.aborted || context(session) !== job.context) return;
     const fingerprint = await preparationFingerprint(planned, params.language, params.narrationStyle);
     // Separate text and audio controls. The optional audio slot is reserved independently.
     if (controller.signal.aborted || session.storyRequest || context(session) !== job.context) return;

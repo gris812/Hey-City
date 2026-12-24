@@ -1,3 +1,4 @@
+import { planStory, rememberStory, observeStop, startTrial } from './factRanking';
 /**
  * Drive Discovery session state: active session per user, last story time, next POI, mute.
  */
@@ -194,6 +195,7 @@ export async function resumeDriveJourney(sessionId: string, userId: string, fini
 
 export function stopSession(sessionId: string): boolean {
   const session = sessions.get(sessionId);
+  if (session) startTrial(session, undefined);
   session?.storyRequest?.abort();
   invalidateStoryPreparation(session);
   // Invalidate synchronously inside close before releasing DriveSession. The
@@ -289,6 +291,7 @@ export async function pingSession(
 
   const selectionRevision = session.selectionRevision;
   const now = timestamp || Date.now();
+  observeStop(session,speedKmh,now,accuracyMeters);
   const activeMode = updateSessionMode(session, speedKmh, now, accuracyMeters);
   if (session.realtimeVoiceSession?.snapshot().providerId === 'gpt_live' &&
       (activeMode !== 'walking' || !(speedKmh >= 0 && speedKmh <= discoveryConfig.walkingMaxSpeedKmh))) {
@@ -505,10 +508,15 @@ export async function pingSession(
   const selectedEvidence = evidenceByPoi.get(decision.poiId)!;
   const topicKeys = [...new Set([...session.params.themeTags.filter(tag => tag !== 'mixed'), selectedEvidence.category, ...specificCallbackTopics(selectedEvidence)])];
   session.journeyState.selectCallback({entityId:decision.poiId,topicKeys,at});
+  const momentId = `moment_${randomUUID()}`;
   let planned;
   try {
-    planned = prepareNarrative(decision.narrativePlanInput, selectedEvidence,
-      { level: 'auto', language: session.params.language, journey: session.journeyState.getSnapshot(at) });
+    const input = {...decision.narrativePlanInput};
+    const options = { level: 'auto' as const, language: session.params.language, journey: session.journeyState.getSnapshot(at) };
+    if (session.selectionRevision !== selectionRevision || session.storyRequest || sessions.get(sessionId) !== session)
+      return {nextAction:'NONE',mode:activeMode,speedKmh,aheadDiscovery};
+    planned = await requestContext.run({ userId, storyCorrelationId: momentId }, () =>
+      planStory(session, ranking => prepareNarrative(input, selectedEvidence, {...options, ranking}), session.params.narrationStyle));
   } catch (error) {
     if (!(error instanceof InsufficientEvidenceError)) throw error;
     await recordDecisionIfChanged(session, {type:'hold',holdReason:'anti_repeat'}, now, storyCandidates.length);
@@ -525,7 +533,6 @@ export async function pingSession(
   const request = new AbortController();
   session.storyRequest = request;
   session.alreadyListening = true;
-  const momentId = `moment_${randomUUID()}`;
   let narration;
   try {
     narration = await requestContext.run({ userId, storyCorrelationId: momentId }, () => generateNarrationFromPlan(narrativePlan, {
@@ -551,6 +558,7 @@ export async function pingSession(
   }
   session.storyContinuation = undefined;
 
+  rememberStory(session,planned);
   session.journeyState.startStory({momentId,entityId:decision.poiId,entityName:place.name,
     category:selectedEvidence.category,level:'auto',guideId:policy.id,callbackId:brief.journey?.callback?.id,startedAt:at});
   session.journeyState.recordNarration({momentId,evidenceRefs:brief.selectedEvidenceRefs,topicKeys,

@@ -1,4 +1,4 @@
-import { prioritizeClaims, significance } from '../policies/narrativeDepthPolicy';
+import { prioritizeClaims, significance, type ClaimRanking } from '../policies/narrativeDepthPolicy';
 import { createHash } from 'node:crypto';
 import type { NarrativeAttribution, StoryAvailability } from '@heycity/shared';
 import { narrativeV2 } from '../config';
@@ -66,8 +66,8 @@ export function publicAttribution(bundle: EvidenceBundle): NarrativeAttribution 
   } catch { return { label }; }
 }
 
-export function selectedEvidenceItems(bundle: EvidenceBundle, guideId: string, level: 'short' | 'long' | 'auto', continuing = false, previousRefs?: string[]): EvidenceItem[] {
-  const items = prioritizeClaims(verifiedItems(bundle));
+export function selectedEvidenceItems(bundle: EvidenceBundle, guideId: string, level: 'short' | 'long' | 'auto', continuing = false, previousRefs?: string[], ranking?: ClaimRanking): EvidenceItem[] {
+  const items = prioritizeClaims(verifiedItems(bundle), ranking);
   const canonicalGuide = guideId === 'artur' ? 'arthur' : guideId;
   const shortItems = items.length <= 2 ? items : canonicalGuide === 'arthur' && significance(items[1]) < 2 ? [items[0], items[2]] : items.slice(0, 2);
   if (level === 'short') return shortItems;

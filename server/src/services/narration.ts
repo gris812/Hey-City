@@ -156,7 +156,8 @@ export async function generateNarrationFromPlan(
   await input.onTextReady?.(generated.cached);
   if (input.textOnly) return { audioUrl: '', transcriptText: text, estimatedDurationSec: plan.targetDurationSec, cached: generated.cached };
 
-  const storyHash = createHash('sha256').update(text).digest('hex').slice(0, 16);
+  const partition = input.brief.rankingKey ? ':' + input.brief.rankingKey : '';
+  const storyHash = createHash('sha256').update(text + partition).digest('hex').slice(0, 16);
   const audioKey = ttsAudioCacheKey(storyHash, `${openai.ttsModel}:${input.language}:${plan.guideId}:${guideVersion(await getGuide(plan.guideId))}`);
   let audioUrl = await cacheGet<string>(audioKey);
   // A cache URL can survive an expired file or a change to the serving origin.
@@ -171,7 +172,7 @@ export async function generateNarrationFromPlan(
     try {
       // Return after the first audio bytes, not after the entire MP3 has arrived.
       // Only completed speech is persisted; an in-flight URL must not enter this cache.
-      audioUrl = await synthesizeSpeech(text, plan.guideId, input.language, input.userId, 'story_tts', media.progressiveSpeech && !input.completeAudio, input.signal);
+      audioUrl = await synthesizeSpeech(text, plan.guideId, input.language, input.userId, 'story_tts', media.progressiveSpeech && !input.completeAudio, input.signal, undefined, partition);
       const completion = pendingSpeech.get(audioUrl.split('/').pop()!)?.completion;
       if (completion) {
         void completion.then(url => cacheSet(audioKey, url, cacheTtl.ttsAudioDays * 86400)).catch(() => {
@@ -206,11 +207,11 @@ export function pendingSpeechAudio(filename: string): ProgressiveAudio | undefin
 }
 async function synthesizeSpeech(text: string, voiceId: string, lang: string, userId?: string,
   usageOperation: 'voice_sample' | 'story_tts' | 'conversation_tts' = 'story_tts', progressive = false,
-  signal?: AbortSignal, sampleVoice?: string): Promise<string> {
+  signal?: AbortSignal, sampleVoice?: string, partition = ''): Promise<string> {
   signal?.throwIfAborted();
   const original = await getGuide(voiceId);
   const guide = original && sampleVoice && usageOperation === 'voice_sample' ? {...original,voice:sampleVoice} : original;
-  const hash = createHash('sha256').update(`${openai.ttsModel}:${voiceId}:${guideVersion(guide)}:${lang}:${text}`).digest('hex').slice(0,24);
+  const hash = createHash('sha256').update(`${openai.ttsModel}:${voiceId}:${guideVersion(guide)}:${lang}:${text}${partition}`).digest('hex').slice(0,24);
   const filename = `${hash}.mp3`;
   const url = `${media.publicApiUrl}/media/${filename}`;
   let job = pendingSpeech.get(filename);

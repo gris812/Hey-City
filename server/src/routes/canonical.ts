@@ -1,3 +1,5 @@
+import { storyComparison } from '../controllers/storyComparison';
+import { trialFor } from '../services/factRanking';
 import { storyEvidenceRevision } from '../services/discoveryKnowledge';
 import { selectStory, selectedStoryAvailability, StorySelectionError } from '../services/selectedStory';
 import { Router } from 'express';
@@ -32,6 +34,8 @@ import {
 } from '../controllers/realtimeVoice';
 
 export const sessionsRouter = Router();
+sessionsRouter.post('/story-comparison',rateLimit({windowMs:60000,limit:35,standardHeaders:true,legacyHeaders:false}),
+  requireAuth,storyComparison);
 sessionsRouter.post('/:sessionId/narrative-events', rateLimit({windowMs:60000,limit:60,standardHeaders:true,legacyHeaders:false,skip:()=>process.env.NODE_ENV==='test'}), requireAuthOrGuest, async (req:AuthRequest,res,next)=>{
   try {
     const status=await recordNativeNarrativeEvent(req.params.sessionId,req.user!.userId,req.body);
@@ -46,6 +50,10 @@ sessionsRouter.get('/:sessionId/objects/:poiId/availability', requireAuthOrGuest
   }
 });
 sessionsRouter.post('/:sessionId/select', rateLimit({ windowMs: 15 * 60 * 1000, limit: 200, standardHeaders: true, legacyHeaders: false, skip: () => process.env.NODE_ENV === 'test' }), requireAuthOrGuest, async (req: AuthRequest, res, next) => {
+  const owned = getSession(req.params.sessionId);
+  if (owned?.userId === req.user?.userId && owned && (trialFor(owned)?.revision ?? 0) !== (req.body.comparisonRevision ?? 0)) {
+    res.status(409).json({error:'Story mode changed'}); return;
+  }
   const requestId = req.body.clientRequestId;
   res.once('close', () => {
     if (res.writableEnded || typeof requestId !== 'string') return;

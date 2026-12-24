@@ -1,3 +1,4 @@
+import { StoryComparison } from '../features/live/StoryComparison';
 import { VoiceComparison } from '../features/guides/VoiceComparison';
 import { useIsFocused } from '@react-navigation/native';
 import * as Application from 'expo-application';
@@ -49,6 +50,7 @@ export function SettingsScreen() {
   const [historyEnabled, setHistoryEnabled] = useState(guestProfileDefaults.historyEnabled);
   const [loading, setLoading] = useState(false);
   const [guideProfileOpen, setGuideProfileOpen] = useState<GuidePreference | null>(null);
+  const [storyPreview, setStoryPreview] = useState(false);
   const voicePreview = useGuideVoicePreview({
     language: preferences.guideLanguage,
     guestId: identity.status === 'guest' ? identity.guestId : undefined,
@@ -166,7 +168,9 @@ export function SettingsScreen() {
           </View>
         </View>
 
-        {focused && !guideProfileOpen && config.apiBase === 'https://staging-api.heycity.stolbergco.com' &&
+        {focused && !guideProfileOpen && config.standalonePilot && identity.status==='authenticated' &&
+          <StoryComparison onPreview={setStoryPreview} ru={preferences.appLanguage==='ru'} />}
+        {focused && !storyPreview && !guideProfileOpen && config.apiBase === 'https://staging-api.heycity.stolbergco.com' &&
           <VoiceComparison key={preferences.guideLanguage} language={preferences.guideLanguage} guestId={identity.status === 'guest' ? identity.guestId : undefined} />}
 
         <View style={styles.section}>

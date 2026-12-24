@@ -3,13 +3,14 @@ import { narrativeV2 } from '../config';
 import { NARRATIVE_FORBIDDEN_PATTERNS, narrativeAngle, narrativeBeatKinds, narrativeBeatObjective } from '../policies/narrativeQualityPolicy';
 import { EvidenceBundle, InsufficientEvidenceError, selectedEvidenceItems, specificCallbackTopics, storyAvailability, verifiedItems } from './evidence';
 import { GuidePolicy } from './guidePolicy';
-import { isCityNarrativeCategory, prioritizeClaims, selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
+import { type ClaimRanking, isCityNarrativeCategory, prioritizeClaims, selectNarrativeDepth } from '../policies/narrativeDepthPolicy';
 import type { JourneyContext, JourneyCallback } from './journeyContext';
 
 export interface StoryContinuationState {
   poiId: string; guideId: string; language: string; previousLevel: 'short'; previousTranscript: string; selectedEvidenceRefs?: string[];
 }
 export interface StoryBrief {
+  rankingKey?: string;
   subject: { id: string; name: string; category: string };
   moment: MomentPlan; level: NarrativeLevel; narrativeAngle: string; beats: NarrativeBeat[];
   evidence: EvidenceBundle;
@@ -29,7 +30,7 @@ export interface StoryBrief {
 }
 /** Pure planning: no discovery, provider calls, extra facts or raw-source parsing. */
 export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBundle, policy: GuidePolicy,
-  options: { level: NarrativeLevel; language: string; continuation?: StoryContinuationState; journey?: JourneyContext }): StoryBrief {
+  options: { level: NarrativeLevel; language: string; continuation?: StoryContinuationState; journey?: JourneyContext; ranking?: ClaimRanking }): StoryBrief {
   if (input.poiId !== evidence.subjectId || input.placeName !== evidence.subjectName) throw new Error('Evidence target mismatch');
   const prior = options.continuation;
   const continuation = options.level === 'long' && prior?.poiId === input.poiId && prior.guideId === policy.id && prior.language === options.language
@@ -53,10 +54,11 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
     repeatSignature: !continuation && !callback && journey?.recent.narrativeSignatures.at(-1) === signature });
   const items = verifiedItems(evidence);
   const used = new Set(journey?.usedEvidenceRefs ?? []);
-  const preferredItems = selectedEvidenceItems(evidence, policy.id, options.level, Boolean(continuation), prior?.selectedEvidenceRefs);
-  const depth = continuation ? undefined : selectNarrativeDepth(evidence.category, items.filter(item => !used.has(item.id)));
+  const ranking = continuation ? undefined : options.ranking;
+  const preferredItems = selectedEvidenceItems(evidence, policy.id, options.level, Boolean(continuation), prior?.selectedEvidenceRefs, ranking);
+  const depth = continuation ? undefined : selectNarrativeDepth(evidence.category, items.filter(item => !used.has(item.id)), ranking);
   const unusedItems = (used.size && !continuation && options.level !== 'auto'
-    ? prioritizeClaims(items).filter(item => !used.has(item.id)).slice(0, options.level === 'short' ? 2 : undefined)
+    ? prioritizeClaims(items, ranking).filter(item => !used.has(item.id)).slice(0, options.level === 'short' ? 2 : undefined)
     : preferredItems.filter(item => !used.has(item.id)));
   // An explicit user choice may replay an already-heard story; automatic narration may not.
   // A continuation always uses M1's strictly unused short-segment evidence selection.
@@ -66,6 +68,7 @@ export function buildStoryBrief(input: NarrativePlanInput, evidence: EvidenceBun
   if (selectedItems.length < (continuation ? narrativeV2.continuationMinClaims : narrativeV2.shortMinClaims)) throw new InsufficientEvidenceError();
   const angle = narrativeAngle({ continuation: Boolean(continuation), city, category: evidence.category, guideId: policy.id, themeTags: input.themeTags });
   return {
+    ...(ranking ? { rankingKey: ranking.key } : {}),
     subject: { id: input.poiId, name: input.placeName, category: evidence.category },
     moment: depth ? { ...moment, delivery: 'deep_story' } : moment, level: options.level,
     ...(depth ? { depth: { scale: depth.scale, themes: depth.themes } } : {}),
