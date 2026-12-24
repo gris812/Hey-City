@@ -24,11 +24,21 @@ export function significance(item: EvidenceItem): number {
   return Number(turningPoint) * 3 + Number(origin) * 2 + Number(change) * 3 + Number(people) + Number(concrete && (origin || change || people)) - Number(administrative) * 3;
 }
 
-export function prioritizeClaims(items: EvidenceItem[]): EvidenceItem[] {
+export interface ClaimScores { origin: number; distinctive: number; impact: number; filler: number }
+export interface ClaimRanking { key: string; scores: ReadonlyMap<string, ClaimScores> }
+
+// The adapter supplies four independent rubric scores. Only product policy combines them.
+export function claimWeight(item: EvidenceItem, ranking?: ClaimRanking) {
+  const scores = ranking?.scores.get(item.id);
+  return scores ? 3 * scores.origin + 4 * scores.distinctive + 2 * scores.impact - 5 * scores.filler : significance(item);
+}
+
+export function prioritizeClaims(items: EvidenceItem[], ranking?: ClaimRanking): EvidenceItem[] {
+  if (ranking) return [...items].sort((a,b) => claimWeight(b, ranking) - claimWeight(a, ranking) || significance(b) - significance(a));
   return [...items].sort((a, b) => significance(b) - significance(a));
 }
 
-export function selectNarrativeDepth(category: string, items: EvidenceItem[]) {
+export function selectNarrativeDepth(category: string, items: EvidenceItem[], ranking?: ClaimRanking) {
   const scale: 'city' | 'landmark' | undefined = isCityNarrativeCategory(category) ? 'city' : largeCategories.has(category) ? 'landmark' : undefined;
   if (!scale) return undefined;
 
@@ -44,13 +54,19 @@ export function selectNarrativeDepth(category: string, items: EvidenceItem[]) {
     anchors.push(match);
     return [theme];
   });
+  // Anchor eligibility, dimensions and duration stay identical. Only the opening
+  // and remaining free slots compete on the alternative ordering.
+  const fill = (pool: EvidenceItem[], count: number) => {
+    const ordered = ranking ? prioritizeClaims(pool, ranking) : pool;
+    return prioritizeClaims([...new Set([...ordered.slice(0, 2), ...anchors, ...ordered])].slice(0, count), ranking);
+  };
   if (scale === 'city' && overviewItems.length >= 6 && anchors.length >= 3) {
     return { scale, themes, targetDurationSec: overviewItems.length >= 10 && anchors.length >= 4 ? 180 : overviewItems.length >= 8 ? 150 : 120,
-      items: prioritizeClaims([...new Set([...overviewItems.slice(0, 2), ...anchors, ...overviewItems])].slice(0, 12)) };
+      items: fill(overviewItems, 12) };
   }
   if (scale === 'landmark' && items.length >= 4 && anchors.length >= 2) {
     return { scale, themes, targetDurationSec: items.length >= 8 ? 120 : items.length >= 6 ? 90 : 60,
-      items: prioritizeClaims([...new Set([...items.slice(0, 2), ...anchors, ...items])].slice(0, 8)) };
+      items: fill(items, 8) };
   }
   return undefined;
 }

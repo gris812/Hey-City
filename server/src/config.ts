@@ -426,3 +426,24 @@ export const livePilot = {
   startupCreditSec: 15,
   acknowledgementDelayMs: 800,
 };
+
+// #58 is an independent, opt-in staging campaign. No shared voice or text budget.
+export const factTrial = {
+  enabled: server.nodeEnv === 'staging' && process.env.JEV_ENABLED === 'true',
+  testerId: process.env.JEV_TESTER_USER_ID?.trim() ?? '',
+  apiKey: process.env.TYPESAFE_API_KEY?.trim() ?? '',
+  model: 'jev-1.16.0',
+  revision: 'fact-ranking-v1',
+  budgetUsd: Math.max(0, num('JEV_BUDGET_USD', 0)),
+  requests: Math.max(0, Math.floor(num('JEV_REQUEST_LIMIT', 0))),
+  pairs: Math.max(0, Math.floor(num('JEV_AUDIO_PAIR_LIMIT', 0))),
+  expiresAt: Date.parse(process.env.JEV_EXPIRES_AT ?? ''),
+  timeoutMs: Math.min(1500, Math.max(100, num('JEV_TIMEOUT_MS', 800))),
+  backoffMs: Math.max(30000, num('JEV_BACKOFF_MS', 60000)),
+  cacheMs: 30 * 60_000, cacheEntries: 32,
+  maxClaims: 24, maxBytes: 32000, maxResponseBytes: 256000,
+  parkedSpeedKmh: 1, maxFixMs: 25000, maxAccuracyM: 75,
+  // Reserve the entire model context at the non-promotional price even on failure.
+  contextTokens: 65536, ratePerMillion: 0.042, introRate: 0.021,
+  introEnd: Date.UTC(2027, 0, 1),
+};

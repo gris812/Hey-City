@@ -142,7 +142,7 @@ export const narrativeGenerator = new NarrativeGenerator();
 export function narrativeFingerprint(request: NarrativeGenerationRequest): string {
   const { plan, brief, policy } = request;
   const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-  return hash(JSON.stringify({ prompt: [aiRouting.promptVersion, narrativeV2.promptVersion, SPOKEN_STORY_STANDARD, 'compact-v1', vehicleWordFraction], policy,
+  return hash(JSON.stringify({ rankingKey: brief.rankingKey, prompt: [aiRouting.promptVersion, narrativeV2.promptVersion, SPOKEN_STORY_STANDARD, 'compact-v1', vehicleWordFraction], policy,
     plan, depth: brief.depth, selectedEvidenceRefs: brief.selectedEvidenceRefs, language: request.language, style: request.narrationStyle,
     evidence: [brief.evidence.sourceVersion, brief.evidence.items],
     continuation: brief.continuation ? hash(brief.continuation.previousTranscript) : null,

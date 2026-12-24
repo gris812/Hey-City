@@ -1,9 +1,10 @@
+import { planStory, rememberStory, trialKey } from './factRanking';
 import { getSession, recordSessionStoryStarted, recordSessionSuperseded } from './driveSession';
 import { resolveStoryDiscoveries } from './storyDiscoveries';
 import { aheadDiscovery as discoveryLimits } from '../config';
 import { sessionStoryDiscoveryCandidates, sessionDiscoveryCandidate } from './aheadDiscovery';
 import { retrieveDiscoveryKnowledge, unavailableEvidenceTtl, type KnowledgeResult } from './discoveryKnowledge';
-import { selectedStoryPlan } from './selectedStoryPlan';
+import { selectedStoryPlan, selectedStoryPlanner } from './selectedStoryPlan';
 import { invalidateStoryPreparation, reuseStoryPreparation, storyPreparationEnabledFor } from './storyPreparation';
 import { requestContext } from './requestContext';
 import { EvidenceBundle, publicAttribution, specificCallbackTopics, storyAvailability } from './evidence';
@@ -36,7 +37,7 @@ export function selectStory(id: string, userId: string, poiId: string, level: st
   }
   if (!clientRequestId) return prepareSelectedStory(id, userId, poiId, level, language, clientRequestId);
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(clientRequestId)) return Promise.reject(new StorySelectionError(400, 'Invalid request identity'));
-  const key = JSON.stringify([poiId, level, language ?? session.params.language, session.params.voiceId]);
+  const key = JSON.stringify([poiId, level, language ?? session.params.language, session.params.voiceId, trialKey(session)]);
   const requests = session.selectionRequests ??= new Map();
   const existing = requests.get(clientRequestId);
   if (existing) return existing.key === key ? existing.result : Promise.reject(new StorySelectionError(409, 'Request identity already used'));
@@ -116,7 +117,11 @@ async function prepareSelectedStory(id: string, userId: string, poiId: string, l
       }
       phase = 'planning';
       const planningStarted = Date.now();
-      planned = selectedStoryPlan(session, params, candidate, evidence, level as 'short' | 'long', true);
+      check();
+      const planner = selectedStoryPlanner(session, params, candidate, evidence, level as 'short' | 'long', true);
+      planned = await requestContext.run({ userId, storyCorrelationId: momentId }, () =>
+        planStory(session, planner, params.narrationStyle));
+      check();
       await recordNarrativeStage({ ...trace, stage: 'planning', status: 'ready', latencyMs: Date.now() - planningStarted }, userId);
       phase = 'generation';
       const prepared = level === 'short' ? await reuseStoryPreparation(session, candidate, planned,
@@ -151,6 +156,7 @@ async function prepareSelectedStory(id: string, userId: string, poiId: string, l
         narrativeSignature: planned ? `${planned.policy.id}:${planned.plan.moment.relationship}:${planned.plan.moment.intent}:${planned.brief.beats.map(beat => beat.kind).join(',')}` : undefined,
       });
       if (planned && evidence) {
+        rememberStory(session, planned);
         session.conversationRuntime.activateStory({
           momentId, subjectId: poiId, subjectName: candidate.name, level: level as 'short' | 'long',
           plan: { moment: planned.plan.moment, narrativeAngle: planned.plan.narrativeAngle, evidenceRefs: planned.plan.evidenceRefs },
